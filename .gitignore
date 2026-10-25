@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+data/*.duckdb*
+data/parquet/
+playwright-report/
+test-results/
+benchmarks/results/*.tmp.json
+.env
+*.log

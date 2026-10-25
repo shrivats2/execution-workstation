@@ -1,0 +1,37 @@
+{
+  "name": "execution-quality-workstation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.5",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @ew/domain build && pnpm --filter @ew/api build && pnpm --filter @ew/web build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint packages apps scripts tests",
+    "test:domain": "pnpm --filter @ew/domain test",
+    "test:api": "pnpm --filter @ew/api test",
+    "test": "pnpm test:domain && pnpm test:api",
+    "test:e2e": "playwright test",
+    "migrate": "pnpm --filter @ew/api migrate",
+    "ingest": "pnpm --filter @ew/api ingest",
+    "dev:api": "pnpm --filter @ew/api dev",
+    "dev:web": "pnpm --filter @ew/web dev",
+    "start": "pnpm --filter @ew/api start",
+    "demo": "node scripts/demo.mjs",
+    "bench": "node scripts/benchmark.mjs",
+    "verify": "pnpm typecheck && pnpm lint && pnpm build && pnpm test && pnpm test:e2e"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^22.10.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.0.0",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
