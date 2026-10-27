@@ -1,0 +1,2 @@
+{"tradeId":"TRD-DEG-1","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"100.20","quantity":"2","aggressorSide":"BUY","eventTimeMs":1764496870005,"receiptTimeMs":1764496870008,"ingestionSeq":12}
+{"tradeId":"TRD-DEG-2","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"101.00","quantity":"2","aggressorSide":"BUY","eventTimeMs":1764496885200,"receiptTimeMs":1764496885205,"ingestionSeq":30}

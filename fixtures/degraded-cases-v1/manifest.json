@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0",
+  "title": "Damaged & Degraded Audit Cases (SOL-USDC)",
+  "description": "Deliberately degraded synthetic fixture exercising stale threshold boundaries (5000 vs 5001 ms), missing quotes, zero fills, empty interval prints, unsupported fee currency, and conflicting fill IDs.",
+  "provenance": "SYNTHETIC_FIXTURE",
+  "source": "Self-authored degraded boundary suite (PDF page 8); simulated venue SIM_APEX_SPOT",
+  "sourceLicense": "MIT (self-authored portfolio artifact)",
+  "session": "2025-11-30T10:01:00Z/degraded-audit-01",
+  "venue": "SIM_APEX_SPOT",
+  "instrument": {
+    "symbol": "SOL-USDC",
+    "baseAsset": "SOL",
+    "quoteCurrency": "USDC",
+    "units": "BASE_UNITS",
+    "multiplier": "1",
+    "tickSize": "0.01",
+    "lotSize": "0.0001"
+  },
+  "timestampPrecision": "MILLISECOND",
+  "clockBasis": "LOCAL_RECEIPT_UTC_MS",
+  "maxQuoteAgeMs": 5000,
+  "datasetId": "degraded-cases-v1",
+  "digest": {
+    "algorithm": "SHA-256",
+    "value": "db48c82e9753d4d34059a35c955cd81ac3c9e92522027c849703870ce885248e"
+  }
+}

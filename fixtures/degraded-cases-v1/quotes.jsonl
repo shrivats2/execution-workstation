@@ -1,0 +1,2 @@
+{"quoteId":"Q-DEG-BOUNDARY","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","bidPrice":"99.95","bidSize":"10","askPrice":"100.05","askSize":"10","eventTimeMs":1764496864995,"receiptTimeMs":1764496864999,"ingestionSeq":5}
+{"quoteId":"Q-DEG-FRESH-2","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","bidPrice":"99.95","bidSize":"15","askPrice":"100.05","askSize":"15","eventTimeMs":1764496884988,"receiptTimeMs":1764496884990,"ingestionSeq":18}

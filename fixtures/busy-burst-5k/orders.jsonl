@@ -1,0 +1,1 @@
+{"orderId":"ORD-BURST-TWAP","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","side":"BUY","submittedQuantity":"10","submissionTimeMs":1764497100000,"orderType":"TWAP_SLICE","note":"Simulated 5,000-update burst (4,000 quotes + 1,000 market prints) for workstation frame-time profiling."}

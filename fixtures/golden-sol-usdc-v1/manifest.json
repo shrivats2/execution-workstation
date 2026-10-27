@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0",
+  "title": "Golden Audited Execution Cases (SOL-USDC)",
+  "description": "Hand-audited baseline fixture covering Buy (+65 bps), Mirrored Sell (+58 bps), Interval VWAP (101.50), Partial Fill (50%), Causality Trap, and Equal-Timestamp Deduplication.",
+  "provenance": "HAND_AUDITED_FIXTURE",
+  "source": "Self-authored golden verification vector (PDF pages 7-8); simulated venue SIM_APEX_SPOT",
+  "sourceLicense": "MIT (self-authored portfolio artifact)",
+  "session": "2025-11-30T10:00:00Z/golden-audit-01",
+  "venue": "SIM_APEX_SPOT",
+  "instrument": {
+    "symbol": "SOL-USDC",
+    "baseAsset": "SOL",
+    "quoteCurrency": "USDC",
+    "units": "BASE_UNITS",
+    "multiplier": "1",
+    "tickSize": "0.01",
+    "lotSize": "0.0001"
+  },
+  "timestampPrecision": "MILLISECOND",
+  "clockBasis": "LOCAL_RECEIPT_UTC_MS",
+  "maxQuoteAgeMs": 5000,
+  "datasetId": "golden-sol-usdc-v1",
+  "digest": {
+    "algorithm": "SHA-256",
+    "value": "97ae9203303794f739ef2610af539dc454e232b1f5d5a044c2237cbe636d6adc"
+  }
+}

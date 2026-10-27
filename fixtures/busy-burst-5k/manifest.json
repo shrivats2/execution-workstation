@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0",
+  "title": "Busy Interval Burst Workload (5,000 updates)",
+  "description": "Deterministically seeded (seed=20261130) 5,000-event simulated market burst for replay throughput and browser p95 frame-time profiling.",
+  "provenance": "SIMULATED_BURST",
+  "source": "Deterministic PRNG fixture generator (seed 20261130); simulated burst",
+  "sourceLicense": "MIT (self-authored portfolio artifact)",
+  "session": "2025-11-30T10:05:00Z/busy-burst-5k",
+  "venue": "SIM_APEX_SPOT",
+  "instrument": {
+    "symbol": "SOL-USDC",
+    "baseAsset": "SOL",
+    "quoteCurrency": "USDC",
+    "units": "BASE_UNITS",
+    "multiplier": "1",
+    "tickSize": "0.01",
+    "lotSize": "0.0001"
+  },
+  "timestampPrecision": "MILLISECOND",
+  "clockBasis": "LOCAL_RECEIPT_UTC_MS",
+  "maxQuoteAgeMs": 5000,
+  "datasetId": "busy-burst-5k",
+  "digest": {
+    "algorithm": "SHA-256",
+    "value": "64dadac4d2cfb6ab08dd1d28be5de0af8af68037919c6255a2fe432fac8fb79f"
+  }
+}

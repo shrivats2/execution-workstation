@@ -1,0 +1,9 @@
+{"tradeId":"TRD-GB-PRE","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"99.90","quantity":"5","aggressorSide":"SELL","eventTimeMs":1764496799958,"receiptTimeMs":1764496799960,"ingestionSeq":99}
+{"tradeId":"TRD-GB-1","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"100.00","quantity":"1","aggressorSide":"BUY","eventTimeMs":1764496800010,"receiptTimeMs":1764496800012,"ingestionSeq":103}
+{"tradeId":"TRD-GB-2","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"102.00","quantity":"3","aggressorSide":"BUY","eventTimeMs":1764496800032,"receiptTimeMs":1764496800035,"ingestionSeq":107}
+{"tradeId":"TRD-GB-POST","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"103.50","quantity":"4","aggressorSide":"BUY","eventTimeMs":1764496800120,"receiptTimeMs":1764496800125,"ingestionSeq":113}
+{"tradeId":"TRD-MS-1","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"99.50","quantity":"2","aggressorSide":"SELL","eventTimeMs":1764496801010,"receiptTimeMs":1764496801012,"ingestionSeq":203}
+{"tradeId":"TRD-MS-2","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"98.50","quantity":"2","aggressorSide":"SELL","eventTimeMs":1764496801028,"receiptTimeMs":1764496801030,"ingestionSeq":206}
+{"tradeId":"TRD-PT-1","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"100.00","quantity":"1","aggressorSide":"BUY","eventTimeMs":1764496802010,"receiptTimeMs":1764496802012,"ingestionSeq":303}
+{"tradeId":"TRD-PT-2","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"102.00","quantity":"3","aggressorSide":"BUY","eventTimeMs":1764496802030,"receiptTimeMs":1764496802032,"ingestionSeq":305}
+{"tradeId":"TRD-DT-1","venue":"SIM_APEX_SPOT","instrument":"SOL-USDC","price":"100.80","quantity":"2","aggressorSide":"BUY","eventTimeMs":1764496803010,"receiptTimeMs":1764496803012,"ingestionSeq":404}
