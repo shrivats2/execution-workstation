@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "pnpm --filter @ew/domain build && pnpm --filter @ew/api build && pnpm --filter @ew/web build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm --filter @ew/domain build && pnpm -r typecheck",
     "lint": "eslint packages apps scripts tests",
     "test:domain": "pnpm --filter @ew/domain test",
     "test:api": "pnpm --filter @ew/api test",
