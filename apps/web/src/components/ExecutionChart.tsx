@@ -15,9 +15,9 @@ interface ExecutionChartProps {
   readonly onSelectFill: (venueFillId: string | null) => void;
 }
 
-const WIDTH = 880;
-const HEIGHT = 340;
-const PAD = { top: 28, right: 24, bottom: 42, left: 66 };
+const WIDTH = 920;
+const HEIGHT = 330;
+const PAD = { top: 34, right: 24, bottom: 38, left: 64 };
 
 export function ExecutionChart(props: ExecutionChartProps) {
   const {
@@ -33,7 +33,7 @@ export function ExecutionChart(props: ExecutionChartProps) {
     onSelectFill,
   } = props;
 
-  const [showHypotheticalWalk, setShowHypotheticalWalk] = useState(true);
+  const [showHypotheticalWalk, setShowHypotheticalWalk] = useState(false);
   const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
 
   const layout = useMemo(() => {
@@ -46,8 +46,8 @@ export function ExecutionChart(props: ExecutionChartProps) {
     const rawMinT = Math.min(...allTimes);
     const rawMaxT = Math.max(...allTimes);
     const spanT = Math.max(20, rawMaxT - rawMinT);
-    const minT = rawMinT - Math.round(spanT * 0.05);
-    const maxT = rawMaxT + Math.round(spanT * 0.05);
+    const minT = rawMinT - Math.round(spanT * 0.06);
+    const maxT = rawMaxT + Math.round(spanT * 0.06);
 
     const allPrices: number[] = [];
     for (const q of quotes) {
@@ -57,15 +57,13 @@ export function ExecutionChart(props: ExecutionChartProps) {
     for (const f of fills) allPrices.push(Number(f.price));
     if (arrivalMidpoint !== null) allPrices.push(Number(arrivalMidpoint));
     if (intervalVwap !== null) allPrices.push(Number(intervalVwap));
+    if (allPrices.length === 0) allPrices.push(99, 101);
 
-    if (allPrices.length === 0) {
-      allPrices.push(99, 101);
-    }
     const rawMinP = Math.min(...allPrices);
     const rawMaxP = Math.max(...allPrices);
     const spanP = Math.max(0.4, rawMaxP - rawMinP);
-    const minP = rawMinP - spanP * 0.14;
-    const maxP = rawMaxP + spanP * 0.14;
+    const minP = rawMinP - spanP * 0.16;
+    const maxP = rawMaxP + spanP * 0.16;
 
     const plotW = WIDTH - PAD.left - PAD.right;
     const plotH = HEIGHT - PAD.top - PAD.bottom;
@@ -73,13 +71,15 @@ export function ExecutionChart(props: ExecutionChartProps) {
     const xOf = (t: number) => PAD.left + ((t - minT) / (maxT - minT)) * plotW;
     const yOf = (p: number) => PAD.top + (1 - (p - minP) / (maxP - minP)) * plotH;
 
-    // Split quotes into main (pre-submit + execution) vs post-trade (excluding excluded-late)
     const activeQuotes = quotes.filter(
       (q) => q.phase === 'PRE_SUBMIT' || q.phase === 'EXECUTION',
     );
     const postTradeQuotes = quotes.filter((q) => q.phase === 'POST_TRADE');
 
-    const buildStepPath = (pts: readonly TimelineQuotePoint[], field: 'bidPrice' | 'askPrice' | 'midpoint') => {
+    const buildStepPath = (
+      pts: readonly TimelineQuotePoint[],
+      field: 'bidPrice' | 'askPrice' | 'midpoint',
+    ) => {
       if (pts.length === 0) return '';
       const segments: string[] = [];
       pts.forEach((pt, idx) => {
@@ -95,6 +95,34 @@ export function ExecutionChart(props: ExecutionChartProps) {
       return segments.join(' ');
     };
 
+    // Build closed polygon path between ask (top) and bid (bottom) for spread ribbon
+    const buildSpreadRibbon = (pts: readonly TimelineQuotePoint[]) => {
+      if (pts.length < 2) return '';
+      const topPts: Array<[string, string]> = [];
+      const botPts: Array<[string, string]> = [];
+      pts.forEach((pt, idx) => {
+        const x = xOf(pt.receiptTimeMs).toFixed(1);
+        const ya = yOf(Number(pt.askPrice)).toFixed(1);
+        const yb = yOf(Number(pt.bidPrice)).toFixed(1);
+        if (idx > 0) {
+          const prevYa = yOf(Number(pts[idx - 1]!.askPrice)).toFixed(1);
+          const prevYb = yOf(Number(pts[idx - 1]!.bidPrice)).toFixed(1);
+          topPts.push([x, prevYa]);
+          botPts.push([x, prevYb]);
+        }
+        topPts.push([x, ya]);
+        botPts.push([x, yb]);
+      });
+      const forward = topPts
+        .map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x} ${y}`)
+        .join(' ');
+      const backward = botPts
+        .reverse()
+        .map(([x, y]) => `L ${x} ${y}`)
+        .join(' ');
+      return `${forward} ${backward} Z`;
+    };
+
     const yTicks: number[] = [];
     for (let i = 0; i <= 4; i += 1) {
       yTicks.push(minP + ((maxP - minP) * i) / 4);
@@ -105,31 +133,21 @@ export function ExecutionChart(props: ExecutionChartProps) {
       xTicks.push(Math.round(minT + ((maxT - minT) * i) / 4));
     }
 
+    const postCombined =
+      activeQuotes.length > 0 && postTradeQuotes.length > 0
+        ? [activeQuotes[activeQuotes.length - 1]!, ...postTradeQuotes]
+        : postTradeQuotes;
+
     return {
-      minT,
-      maxT,
-      minP,
-      maxP,
       plotW,
       plotH,
       xOf,
       yOf,
-      activeQuotes,
-      postTradeQuotes,
+      spreadRibbonPath: buildSpreadRibbon(activeQuotes),
       activeBidPath: buildStepPath(activeQuotes, 'bidPrice'),
       activeAskPath: buildStepPath(activeQuotes, 'askPrice'),
-      postBidPath: buildStepPath(
-        activeQuotes.length > 0 && postTradeQuotes.length > 0
-          ? [activeQuotes[activeQuotes.length - 1]!, ...postTradeQuotes]
-          : postTradeQuotes,
-        'bidPrice',
-      ),
-      postAskPath: buildStepPath(
-        activeQuotes.length > 0 && postTradeQuotes.length > 0
-          ? [activeQuotes[activeQuotes.length - 1]!, ...postTradeQuotes]
-          : postTradeQuotes,
-        'askPrice',
-      ),
+      postBidPath: buildStepPath(postCombined, 'bidPrice'),
+      postAskPath: buildStepPath(postCombined, 'askPrice'),
       hypotheticalMidPath: buildStepPath(
         quotes.filter((q) => q.phase !== 'EXCLUDED_LATE'),
         'midpoint',
@@ -146,37 +164,49 @@ export function ExecutionChart(props: ExecutionChartProps) {
 
   return (
     <div className="chart-panel" data-testid="execution-chart-panel">
-      <div className="chart-toolbar">
-        <div className="chart-legend">
-          <span className="legend-item">
-            <span className="swatch swatch-fill" /> Actual Fills
-          </span>
-          <span className="legend-item">
-            <span className="swatch swatch-bidask" /> Prevailing Bid / Ask
-          </span>
-          <span className="legend-item">
-            <span className="swatch swatch-arrival" /> Arrival Midpoint
-          </span>
-          <span className="legend-item">
-            <span className="swatch swatch-vwap" /> Interval VWAP
-          </span>
-          <span className="legend-item">
-            <span className="swatch swatch-post" /> Post-Trade Movement (Excluded)
-          </span>
-          {excludedLateQuotes.length > 0 && (
-            <span className="legend-item">
-              <span className="swatch swatch-trap" /> Excluded Late Trap Quote
-            </span>
-          )}
+      <div className="chart-header-row">
+        <div>
+          <h3>Price Timeline & Execution Window</h3>
+          <p className="muted-hint">
+            {hoveredInfo ??
+              'Click any fill dot to inspect its prevailing bid/ask row below. Post-trade drift is shaded separately.'}
+          </p>
         </div>
-        <label className="chart-toggle">
-          <input
-            type="checkbox"
-            checked={showHypotheticalWalk}
-            onChange={(e) => setShowHypotheticalWalk(e.target.checked)}
-          />
-          <span>Hypothetical Mid Walk (non-fill)</span>
-        </label>
+
+        <button
+          type="button"
+          className={`toggle-pill ${showHypotheticalWalk ? 'active' : ''}`}
+          onClick={() => setShowHypotheticalWalk((v) => !v)}
+        >
+          <span className="toggle-dot" />
+          Hypothetical Mid Walk (Non-Fill)
+        </button>
+      </div>
+
+      <div className="chart-legend">
+        <span className="legend-item">
+          <span className="swatch swatch-fill" /> Actual Fills
+        </span>
+        <span className="legend-item">
+          <span className="swatch swatch-bidask" /> Market Bid / Ask Spread
+        </span>
+        <span className="legend-item">
+          <span className="swatch swatch-arrival" /> Arrival Midpoint
+        </span>
+        <span className="legend-item">
+          <span className="swatch swatch-vwap" /> Interval VWAP
+        </span>
+        <span className="legend-item">
+          <span className="swatch swatch-print" /> Market Prints
+        </span>
+        <span className="legend-item">
+          <span className="swatch swatch-post" /> Post-Trade (Excluded)
+        </span>
+        {excludedLateQuotes.length > 0 && (
+          <span className="legend-item">
+            <span className="swatch swatch-trap" /> Excluded Late Trap
+          </span>
+        )}
       </div>
 
       <div className="chart-svg-wrap">
@@ -194,17 +224,28 @@ export function ExecutionChart(props: ExecutionChartProps) {
               patternTransform="rotate(45 0 0)"
               patternUnits="userSpaceOnUse"
             >
-              <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(245, 158, 11, 0.14)" strokeWidth="2" />
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="8"
+                stroke="rgba(245, 158, 11, 0.12)"
+                strokeWidth="2"
+              />
             </pattern>
+            <linearGradient id="execBandGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="rgba(56, 189, 248, 0.10)" />
+              <stop offset="100%" stopColor="rgba(56, 189, 248, 0.02)" />
+            </linearGradient>
           </defs>
 
-          {/* Phase background bands */}
+          {/* Phase bands */}
           <rect
             x={PAD.left}
             y={PAD.top}
             width={Math.max(0, submitX - PAD.left)}
             height={layout.plotH}
-            fill="rgba(148, 163, 184, 0.05)"
+            fill="rgba(255, 255, 255, 0.015)"
           />
           {lastFillX !== null ? (
             <>
@@ -213,7 +254,7 @@ export function ExecutionChart(props: ExecutionChartProps) {
                 y={PAD.top}
                 width={Math.max(0, lastFillX - submitX)}
                 height={layout.plotH}
-                fill="rgba(56, 189, 248, 0.06)"
+                fill="url(#execBandGrad)"
               />
               <rect
                 x={lastFillX}
@@ -223,8 +264,9 @@ export function ExecutionChart(props: ExecutionChartProps) {
                 fill="url(#postTradeHatch)"
               />
               <text
-                x={Math.min(plotRight - 8, lastFillX + 8)}
-                y={PAD.top + 14}
+                x={plotRight - 10}
+                y={PAD.top - 10}
+                textAnchor="end"
                 className="chart-phase-label chart-phase-post"
               >
                 POST-TRADE (EXCLUDED)
@@ -240,7 +282,7 @@ export function ExecutionChart(props: ExecutionChartProps) {
             />
           )}
 
-          {/* Gridlines & Y-axis labels */}
+          {/* Gridlines */}
           {layout.yTicks.map((val, idx) => {
             const y = layout.yOf(val);
             return (
@@ -250,17 +292,15 @@ export function ExecutionChart(props: ExecutionChartProps) {
                   x2={plotRight}
                   y1={y}
                   y2={y}
-                  stroke="rgba(148, 163, 184, 0.12)"
-                  strokeDasharray="2 4"
+                  stroke="rgba(255, 255, 255, 0.06)"
                 />
-                <text x={PAD.left - 8} y={y + 4} textAnchor="end" className="chart-axis-text">
+                <text x={PAD.left - 10} y={y + 4} textAnchor="end" className="chart-axis-text">
                   {val.toFixed(2)}
                 </text>
               </g>
             );
           })}
 
-          {/* X-axis relative ms labels */}
           {layout.xTicks.map((t, idx) => {
             const x = layout.xOf(t);
             const delta = t - submissionTimeMs;
@@ -272,16 +312,16 @@ export function ExecutionChart(props: ExecutionChartProps) {
                   x2={x}
                   y1={PAD.top}
                   y2={plotBottom}
-                  stroke="rgba(148, 163, 184, 0.08)"
+                  stroke="rgba(255, 255, 255, 0.04)"
                 />
-                <text x={x} y={plotBottom + 18} textAnchor="middle" className="chart-axis-text">
+                <text x={x} y={plotBottom + 20} textAnchor="middle" className="chart-axis-text">
                   {label}
                 </text>
               </g>
             );
           })}
 
-          {/* Submit vertical marker */}
+          {/* Submit marker */}
           <line
             x1={submitX}
             x2={submitX}
@@ -291,31 +331,41 @@ export function ExecutionChart(props: ExecutionChartProps) {
             strokeWidth="1.5"
             strokeDasharray="4 3"
           />
-          <text x={submitX + 4} y={PAD.top + 14} className="chart-phase-label chart-phase-submit">
+          <text
+            x={Math.max(PAD.left + 44, Math.min(plotRight - 180, submitX))}
+            y={PAD.top - 10}
+            textAnchor="middle"
+            className="chart-phase-label chart-phase-submit"
+          >
             SUBMIT (t=0)
           </text>
 
-          {/* Last fill vertical boundary */}
+          {/* Last fill boundary */}
           {lastFillX !== null && (
             <line
               x1={lastFillX}
               x2={lastFillX}
               y1={PAD.top}
               y2={plotBottom}
-              stroke="#f59e0b"
+              stroke="rgba(245, 158, 11, 0.7)"
               strokeWidth="1.2"
               strokeDasharray="3 3"
             />
           )}
 
-          {/* Prevailing Bid / Ask during pre-submit and execution */}
+          {/* Spread ribbon */}
+          {layout.spreadRibbonPath && (
+            <path d={layout.spreadRibbonPath} fill="rgba(16, 185, 129, 0.09)" stroke="none" />
+          )}
+
+          {/* Active Bid / Ask */}
           {layout.activeBidPath && (
             <path
               d={layout.activeBidPath}
               fill="none"
-              stroke="#22c55e"
-              strokeWidth="1.6"
-              opacity="0.85"
+              stroke="#10b981"
+              strokeWidth="1.8"
+              opacity="0.9"
             />
           )}
           {layout.activeAskPath && (
@@ -323,18 +373,18 @@ export function ExecutionChart(props: ExecutionChartProps) {
               d={layout.activeAskPath}
               fill="none"
               stroke="#f43f5e"
-              strokeWidth="1.6"
-              opacity="0.85"
+              strokeWidth="1.8"
+              opacity="0.9"
             />
           )}
 
-          {/* Post-trade Bid / Ask (visibly dashed & muted) */}
+          {/* Post-trade Bid / Ask */}
           {layout.postBidPath && (
             <path
               d={layout.postBidPath}
               fill="none"
               stroke="#64748b"
-              strokeWidth="1.3"
+              strokeWidth="1.4"
               strokeDasharray="5 4"
             />
           )}
@@ -343,24 +393,23 @@ export function ExecutionChart(props: ExecutionChartProps) {
               d={layout.postAskPath}
               fill="none"
               stroke="#64748b"
-              strokeWidth="1.3"
+              strokeWidth="1.4"
               strokeDasharray="5 4"
             />
           )}
 
-          {/* Optional hypothetical midpoint book-walk (non-fill reference) */}
+          {/* Optional Hypothetical Mid Walk */}
           {showHypotheticalWalk && layout.hypotheticalMidPath && (
             <path
               d={layout.hypotheticalMidPath}
               fill="none"
               stroke="#fbbf24"
-              strokeWidth="1.4"
+              strokeWidth="1.5"
               strokeDasharray="2 3"
-              opacity="0.8"
             />
           )}
 
-          {/* Arrival Midpoint horizontal reference */}
+          {/* Arrival Midpoint */}
           {arrivalMidpoint !== null && (
             <line
               x1={PAD.left}
@@ -369,24 +418,24 @@ export function ExecutionChart(props: ExecutionChartProps) {
               y2={layout.yOf(Number(arrivalMidpoint))}
               stroke="#38bdf8"
               strokeWidth="1.6"
-              strokeDasharray="7 4"
+              strokeDasharray="6 4"
             />
           )}
 
-          {/* Interval VWAP horizontal reference */}
+          {/* Interval VWAP */}
           {intervalVwap !== null && lastFillX !== null && (
             <line
               x1={submitX}
               x2={lastFillX}
               y1={layout.yOf(Number(intervalVwap))}
               y2={layout.yOf(Number(intervalVwap))}
-              stroke="#a855f7"
-              strokeWidth="2"
+              stroke="#a78bfa"
+              strokeWidth="2.2"
               strokeDasharray="2 3"
             />
           )}
 
-          {/* Market Trade Prints */}
+          {/* Market Prints */}
           {trades.map((tr) => {
             const cx = layout.xOf(tr.receiptTimeMs);
             const cy = layout.yOf(Number(tr.price));
@@ -396,13 +445,13 @@ export function ExecutionChart(props: ExecutionChartProps) {
                 key={tr.tradeId}
                 cx={cx}
                 cy={cy}
-                r={isExec ? 4.5 : 3.5}
-                fill="none"
-                stroke={isExec ? '#a855f7' : '#64748b'}
+                r={isExec ? 4.8 : 3.5}
+                fill={isExec ? 'rgba(167, 139, 250, 0.2)' : 'transparent'}
+                stroke={isExec ? '#a78bfa' : '#64748b'}
                 strokeWidth={isExec ? 2 : 1.3}
                 onMouseEnter={() =>
                   setHoveredInfo(
-                    `Market Print ${tr.tradeId}: ${tr.quantity} @ ${tr.price} (${tr.phase})`,
+                    `Market Print ${tr.tradeId}: ${tr.quantity} @ $${tr.price} (${tr.phase})`,
                   )
                 }
                 onMouseLeave={() => setHoveredInfo(null)}
@@ -420,22 +469,22 @@ export function ExecutionChart(props: ExecutionChartProps) {
                 transform={`translate(${cx}, ${cy})`}
                 onMouseEnter={() =>
                   setHoveredInfo(
-                    `EXCLUDED LATE QUOTE ${ex.quote.quoteId}: event=${ex.eventTimeDeltaMs}ms, receipt=+${ex.receiptTimeDeltaMs}ms, mid=${ex.midpoint}`,
+                    `EXCLUDED LATE TRAP ${ex.quote.quoteId}: event=${ex.eventTimeDeltaMs}ms, arrived=+${ex.receiptTimeDeltaMs}ms, mid=$${ex.midpoint}`,
                   )
                 }
                 onMouseLeave={() => setHoveredInfo(null)}
               >
                 <polygon
-                  points="0,-7 7,0 0,7 -7,0"
-                  fill="rgba(239, 68, 68, 0.25)"
-                  stroke="#ef4444"
-                  strokeWidth="1.8"
+                  points="0,-8 8,0 0,8 -8,0"
+                  fill="rgba(244, 63, 94, 0.25)"
+                  stroke="#f43f5e"
+                  strokeWidth="2"
                 />
               </g>
             );
           })}
 
-          {/* Actual Fills (clickable & linked to Fill Table) */}
+          {/* Actual Fills */}
           {fills.map((fill) => {
             const cx = layout.xOf(fill.receiptTimeMs);
             const cy = layout.yOf(Number(fill.price));
@@ -448,50 +497,45 @@ export function ExecutionChart(props: ExecutionChartProps) {
                 onClick={() => onSelectFill(isSelected ? null : fill.venueFillId)}
                 onMouseEnter={() =>
                   setHoveredInfo(
-                    `Actual Fill ${fill.venueFillId}: ${fill.side} ${fill.quantity} @ ${fill.price} (fee ${fill.feeAmount} ${fill.feeCurrency})`,
+                    `Fill ${fill.venueFillId}: ${fill.side} ${fill.quantity} @ $${fill.price} (fee ${fill.feeAmount} ${fill.feeCurrency})`,
                   )
                 }
                 onMouseLeave={() => setHoveredInfo(null)}
               >
-                {isSelected && (
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={12}
-                    fill="rgba(56, 189, 248, 0.2)"
-                    stroke="#38bdf8"
-                    strokeWidth="2"
-                  />
-                )}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isSelected ? 14 : 10}
+                  fill={
+                    fill.side === 'BUY'
+                      ? 'rgba(56, 189, 248, 0.18)'
+                      : 'rgba(244, 63, 94, 0.18)'
+                  }
+                  stroke={isSelected ? '#38bdf8' : 'none'}
+                  strokeWidth="2"
+                />
                 <circle
                   cx={cx}
                   cy={cy}
                   r={6.5}
-                  fill={fill.side === 'BUY' ? '#22d3ee' : '#fb7185'}
-                  stroke="#020617"
+                  fill={fill.side === 'BUY' ? '#38bdf8' : '#fb7185'}
+                  stroke="#090a0f"
                   strokeWidth="2"
                 />
               </g>
             );
           })}
 
-          {/* Axes border */}
           <rect
             x={PAD.left}
             y={PAD.top}
             width={layout.plotW}
             height={layout.plotH}
             fill="none"
-            stroke="rgba(148, 163, 184, 0.22)"
+            stroke="rgba(255, 255, 255, 0.12)"
+            rx="4"
           />
         </svg>
-      </div>
-
-      <div className="chart-footer-bar">
-        <span className="chart-hover-status">
-          {hoveredInfo ??
-            'Click or hover an actual fill marker to cross-highlight its row in the fills table.'}
-        </span>
       </div>
     </div>
   );

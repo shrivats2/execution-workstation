@@ -448,9 +448,24 @@ export class ExecutionRepository {
 
     const lateQuoteIds = new Set(analysis.excludedLateQuotes.map((q) => q.quote.quoteId));
     const endWindowMs = analysis.lastFillTimeMs ?? order.submissionTimeMs;
+    const execSpanMs = Math.max(100, endWindowMs - order.submissionTimeMs);
+    const windowStartMs = Math.min(
+      order.submissionTimeMs - Math.max(200, Math.round(execSpanMs * 0.5)),
+      analysis.arrivalQuote ? analysis.arrivalQuote.receiptTimeMs - 50 : order.submissionTimeMs - 200,
+    );
+    const windowEndMs = endWindowMs + Math.max(220, Math.round(execSpanMs * 0.5));
+
+    const scopedQuotes = quotes.filter(
+      (q) =>
+        (q.receiptTimeMs >= windowStartMs && q.receiptTimeMs <= windowEndMs) ||
+        lateQuoteIds.has(q.quoteId),
+    );
+    const scopedTrades = marketTrades.filter(
+      (t) => t.receiptTimeMs >= windowStartMs && t.receiptTimeMs <= windowEndMs,
+    );
 
     const two = ExactRational.fromInt(2);
-    const timelineQuotesRaw: TimelineQuotePoint[] = quotes.map((q) => {
+    const timelineQuotesRaw: TimelineQuotePoint[] = scopedQuotes.map((q) => {
       const mid = ExactRational.parse(q.bidPrice)
         .add(ExactRational.parse(q.askPrice))
         .div(two)
@@ -479,7 +494,7 @@ export class ExecutionRepository {
       };
     });
 
-    const timelineTradesRaw: TimelineTradePoint[] = marketTrades.map((t) => {
+    const timelineTradesRaw: TimelineTradePoint[] = scopedTrades.map((t) => {
       let phase: TimelineTradePoint['phase'];
       if (t.receiptTimeMs < order.submissionTimeMs) {
         phase = 'PRE_SUBMIT';

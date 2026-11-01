@@ -180,9 +180,9 @@ export function BurstProfiler({ datasetId }: { readonly datasetId: string }) {
       <div className="burst-header">
         <div>
           <h3>Live Telemetry Burst Replay & Frame-Time Profiler</h3>
-          <p className="muted-text">
-            Streams Parquet quote chunks from the real local API and measures requestAnimationFrame
-            deltas (p50 / p95 / max).
+          <p className="muted-hint">
+            Streams chunked Parquet quotes & market prints from the DuckDB API and measures
+            real browser <code>requestAnimationFrame</code> deltas against a 60 Hz (16.7 ms) budget.
           </p>
         </div>
         <button

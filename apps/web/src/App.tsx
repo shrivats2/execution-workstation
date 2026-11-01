@@ -2,20 +2,18 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getOrderDrilldown, listDatasets, listOrders } from './api';
 import { BurstProfiler } from './components/BurstProfiler';
 import { ExecutionChart } from './components/ExecutionChart';
+import { TradeSummaryHero } from './components/TradeSummaryHero';
+import {
+  formatClockMs,
+  formatSignedBps,
+  friendlyDatasetLabel,
+  friendlyOrderLabel,
+  orderCardCostBadge,
+} from './formatters';
 import type { DatasetSummary, OrderDrilldownResponse, OrderSummaryItem } from './types';
 
 type ActiveBenchmark = 'ARRIVAL_MIDPOINT' | 'INTERVAL_VWAP';
-type AuditTab = 'QUOTES' | 'TRADES' | 'CONFLICTS_AND_DEDUP' | 'MANIFEST';
-
-function formatUtcTimestamp(ms: number): string {
-  return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
-}
-
-function formatBps(bps: string | null): string {
-  if (bps === null) return 'Unavailable';
-  const n = Number(bps);
-  return `${n > 0 ? '+' : ''}${bps} bps`;
-}
+type DetailTab = 'FILLS' | 'MARKET_DATA' | 'AUDIT_AND_MATH' | 'BURST';
 
 function costToneClass(bps: string | null): string {
   if (bps === null) return 'tone-muted';
@@ -33,7 +31,8 @@ export function App() {
   const [drilldown, setDrilldown] = useState<OrderDrilldownResponse | null>(null);
   const [activeBenchmark, setActiveBenchmark] = useState<ActiveBenchmark>('ARRIVAL_MIDPOINT');
   const [selectedFillId, setSelectedFillId] = useState<string | null>(null);
-  const [auditTab, setAuditTab] = useState<AuditTab>('QUOTES');
+  const [detailTab, setDetailTab] = useState<DetailTab>('FILLS');
+  const [showProvenance, setShowProvenance] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,6 +67,8 @@ export function App() {
     const ac = new AbortController();
     setError(null);
     setSelectedFillId(null);
+    setDetailTab(selectedDatasetId === 'busy-burst-5k' ? 'BURST' : 'FILLS');
+
     listOrders(selectedDatasetId, ac.signal)
       .then((res) => {
         setOrders(res.orders);
@@ -120,65 +121,80 @@ export function App() {
   };
 
   const analysis = drilldown?.analysis ?? null;
-  const activeBenchmarkOutcome =
-    analysis === null
-      ? null
-      : activeBenchmark === 'ARRIVAL_MIDPOINT'
-        ? analysis.arrivalBenchmark
-        : analysis.intervalVwapBenchmark;
 
   return (
     <div className="workstation-shell">
       <header className="top-bar">
         <div className="brand-block">
-          <span className="brand-tag">EXECUTION-QUALITY WORKSTATION</span>
-          <h1>Trade-Cost Forensics & Benchmark Audit</h1>
+          <div className="brand-row">
+            <span className="brand-dot" aria-hidden="true" />
+            <span className="brand-tag">Execution-Quality Workstation</span>
+          </div>
+          <h1>Order Execution & Trade-Cost Forensics</h1>
         </div>
 
-        <div className="dataset-controls">
-          <label htmlFor="dataset-select" className="control-label">
-            Fixture / Session
-          </label>
-          <select
-            id="dataset-select"
-            data-testid="dataset-select"
-            className="dataset-select"
-            value={selectedDatasetId}
-            onChange={(e) => setSelectedDatasetId(e.target.value)}
-          >
-            {datasets.map((d) => (
-              <option key={d.manifest.datasetId} value={d.manifest.datasetId}>
-                {d.manifest.datasetId} · {d.manifest.provenance} ({d.counts.orders} orders)
-              </option>
-            ))}
-          </select>
+        <div className="top-controls">
+          <div className="dataset-picker">
+            <label htmlFor="dataset-select" className="control-label">
+              Session
+            </label>
+            <select
+              id="dataset-select"
+              data-testid="dataset-select"
+              className="dataset-select"
+              value={selectedDatasetId}
+              onChange={(e) => setSelectedDatasetId(e.target.value)}
+            >
+              {datasets.map((d) => (
+                <option key={d.manifest.datasetId} value={d.manifest.datasetId}>
+                  {friendlyDatasetLabel(d.manifest.datasetId)} ({d.counts.orders} orders)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {activeDataset && (
+            <button
+              type="button"
+              className={`provenance-toggle ${showProvenance ? 'active' : ''}`}
+              onClick={() => setShowProvenance((v) => !v)}
+            >
+              {showProvenance ? 'Hide Provenance' : 'Provenance & Digest'}
+            </button>
+          )}
         </div>
       </header>
 
-      {activeDataset && (
-        <section className="manifest-strip" data-testid="manifest-strip">
-          <span className="pill pill-provenance">{activeDataset.manifest.provenance}</span>
-          <span className="pill">
-            Venue: <strong>{activeDataset.manifest.venue}</strong>
-          </span>
-          <span className="pill">
-            Instrument: <strong>{activeDataset.manifest.instrument.symbol}</strong> (mult{' '}
-            {activeDataset.manifest.instrument.multiplier}{' '}
-            {activeDataset.manifest.instrument.units})
-          </span>
-          <span className="pill">
-            Clock: <strong>{activeDataset.manifest.clockBasis}</strong> (
-            {activeDataset.manifest.timestampPrecision})
-          </span>
-          <span className="pill">
-            Max Quote Age: <strong className="mono">{activeDataset.manifest.maxQuoteAgeMs} ms</strong>
-          </span>
-          <span
-            className="pill mono"
-            title={`SHA-256 Digest: ${activeDataset.manifest.digest.value}`}
-          >
-            SHA-256: {activeDataset.manifest.digest.value.slice(0, 12)}…
-          </span>
+      {activeDataset && showProvenance && (
+        <section className="manifest-drawer" data-testid="manifest-strip">
+          <div className="manifest-item">
+            <span className="manifest-key">Provenance</span>
+            <strong className="mono">{activeDataset.manifest.provenance}</strong>
+          </div>
+          <div className="manifest-item">
+            <span className="manifest-key">Venue & Pair</span>
+            <strong className="mono">
+              {activeDataset.manifest.venue} · {activeDataset.manifest.instrument.symbol}
+            </strong>
+          </div>
+          <div className="manifest-item">
+            <span className="manifest-key">Multiplier / Units</span>
+            <strong className="mono">
+              {activeDataset.manifest.instrument.multiplier} {activeDataset.manifest.instrument.units}
+            </strong>
+          </div>
+          <div className="manifest-item">
+            <span className="manifest-key">Clock & Freshness</span>
+            <strong className="mono">
+              {activeDataset.manifest.clockBasis} · Max Age {activeDataset.manifest.maxQuoteAgeMs}ms
+            </strong>
+          </div>
+          <div className="manifest-item">
+            <span className="manifest-key">SHA-256 Digest</span>
+            <strong className="mono" title={activeDataset.manifest.digest.value}>
+              {activeDataset.manifest.digest.value.slice(0, 16)}…
+            </strong>
+          </div>
         </section>
       )}
 
@@ -192,12 +208,13 @@ export function App() {
         <div className="loading-state">Loading Parquet datasets from DuckDB…</div>
       ) : (
         <main className="main-grid">
-          {/* Left rail: Keyboard-navigable Order List */}
+          {/* Left rail: Clean human-readable Order List */}
           <aside className="order-list-panel" aria-label="Parent orders">
             <div className="panel-header">
-              <h2>Parent Orders ({orders.length})</h2>
-              <span className="muted-hint">↑/↓ + Enter</span>
+              <h2>Orders ({orders.length})</h2>
+              <span className="kbd-hint">↑ / ↓ + Enter</span>
             </div>
+
             <div className="order-list" role="listbox" aria-label="Orders">
               {orders.map((ord, idx) => {
                 const isSelected = ord.orderId === selectedOrderId;
@@ -215,28 +232,27 @@ export function App() {
                     onClick={() => setSelectedOrderId(ord.orderId)}
                     onKeyDown={(e) => handleOrderKeyDown(idx, e)}
                   >
-                    <div className="order-card-top">
-                      <span className="order-id mono">{ord.orderId}</span>
-                      <span className={`side-badge side-${ord.side.toLowerCase()}`}>
-                        {ord.side}
+                    <div className="order-card-head">
+                      <span className="order-friendly-title">{friendlyOrderLabel(ord.orderId)}</span>
+                      <span className={`side-badge side-${ord.side.toLowerCase()}`}>{ord.side}</span>
+                    </div>
+
+                    <div className="order-card-sub mono">
+                      <span>{ord.orderId}</span>
+                      <span className={`status-pill status-${ord.executionStatus.toLowerCase()}`}>
+                        {ord.executionStatus} · {ord.fillPercentage}%
                       </span>
                     </div>
-                    <div className="order-card-mid">
-                      <span className="mono">
-                        {ord.filledQuantity}/{ord.submittedQuantity}{' '}
-                        {activeDataset?.manifest.instrument.baseAsset ?? 'SOL'} (
-                        {ord.fillPercentage}%)
+
+                    <div className="order-card-metrics mono">
+                      <span>
+                        Avg {ord.fillAveragePrice ? `$${ord.fillAveragePrice}` : '—'}
                       </span>
-                      <span className={`status-badge status-${ord.executionStatus.toLowerCase()}`}>
-                        {ord.executionStatus}
-                      </span>
-                    </div>
-                    <div className="order-card-bot mono">
-                      <span>Avg: {ord.fillAveragePrice ?? '—'}</span>
-                      <span className={costToneClass(ord.arrivalAllInCostBps)}>
-                        All-in: {formatBps(ord.arrivalAllInCostBps)}
+                      <span className={costToneClass(ord.arrivalAllInCostBps ?? ord.arrivalPriceCostBps)}>
+                        {orderCardCostBadge(ord)}
                       </span>
                     </div>
+
                     {ord.missingReasonCodes.length > 0 && (
                       <div className="order-card-reasons">
                         {ord.missingReasonCodes.map((code) => (
@@ -252,70 +268,47 @@ export function App() {
             </div>
           </aside>
 
-          {/* Right pane: Execution Forensics Drilldown */}
+          {/* Right pane: Focused Execution Forensics Drilldown */}
           <section className="drilldown-pane" data-testid="drilldown-pane">
-            {analysis && drilldown && activeBenchmarkOutcome && (
+            {analysis && drilldown && (
               <>
                 <div className="drilldown-header">
                   <div>
                     <div className="drilldown-title-row">
-                      <h2 className="mono" data-testid="drilldown-order-id">
+                      <h2>{friendlyOrderLabel(analysis.order.orderId)}</h2>
+                      <span className="order-id-chip mono" data-testid="drilldown-order-id">
                         {analysis.order.orderId}
-                      </h2>
+                      </span>
                       <span className={`side-badge side-${analysis.order.side.toLowerCase()}`}>
                         {analysis.order.side}
                       </span>
                       <span
-                        className={`status-badge status-${analysis.executionStatus.toLowerCase()}`}
+                        className={`status-pill status-${analysis.executionStatus.toLowerCase()}`}
                         data-testid="execution-status-badge"
                       >
                         {analysis.executionStatus} ({analysis.fillPercentage}%)
                       </span>
                     </div>
-                    <p className="order-note">
-                      {analysis.order.note ??
-                        `${analysis.instrument.symbol} on ${analysis.venue} (${analysis.order.orderType})`}
-                    </p>
                     <p className="order-timestamps mono">
-                      Submitted: {formatUtcTimestamp(analysis.order.submissionTimeMs)} · Filled:{' '}
-                      {analysis.filledQuantity} {analysis.instrument.baseAsset} · Residual:{' '}
-                      {analysis.residualQuantity} {analysis.instrument.baseAsset}
+                      {analysis.venue} · {analysis.instrument.symbol} · Submitted{' '}
+                      {formatClockMs(analysis.order.submissionTimeMs)} · Filled{' '}
+                      {analysis.filledQuantity} / {analysis.submittedQuantity}{' '}
+                      {analysis.instrument.baseAsset}
                       {analysis.executionWindowMs !== null
-                        ? ` · Execution Window: ${analysis.executionWindowMs} ms`
+                        ? ` · Duration ${analysis.executionWindowMs} ms`
                         : ''}
                     </p>
                   </div>
-
-                  {/* Benchmark Switcher */}
-                  <div className="benchmark-switcher" role="tablist" aria-label="Benchmark selector">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeBenchmark === 'ARRIVAL_MIDPOINT'}
-                      data-testid="benchmark-tab-arrival"
-                      className={`switch-btn ${activeBenchmark === 'ARRIVAL_MIDPOINT' ? 'active' : ''}`}
-                      onClick={() => setActiveBenchmark('ARRIVAL_MIDPOINT')}
-                    >
-                      Arrival Midpoint
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeBenchmark === 'INTERVAL_VWAP'}
-                      data-testid="benchmark-tab-vwap"
-                      className={`switch-btn ${activeBenchmark === 'INTERVAL_VWAP' ? 'active' : ''}`}
-                      onClick={() => setActiveBenchmark('INTERVAL_VWAP')}
-                    >
-                      Interval Market VWAP
-                    </button>
-                  </div>
                 </div>
 
-                {/* Typed Missing / Degraded Reasons Banner */}
+                {/* Typed Missing / Stale / Conflict Alert Banner */}
                 {analysis.missingReasons.length > 0 && (
                   <div className="reasons-panel" data-testid="missing-reasons-panel" role="status">
                     {analysis.missingReasons.map((r, i) => (
-                      <div key={`${r.code}-${i}`} className={`reason-row reason-${r.severity.toLowerCase()}`}>
+                      <div
+                        key={`${r.code}-${i}`}
+                        className={`reason-row reason-${r.severity.toLowerCase()}`}
+                      >
                         <span className="reason-code mono" data-testid={`reason-code-${r.code}`}>
                           {r.code}
                         </span>
@@ -325,110 +318,12 @@ export function App() {
                   </div>
                 )}
 
-                {/* Primary KPI Cards */}
-                <div className="kpi-grid">
-                  <div className="kpi-card">
-                    <span className="kpi-label">Fill-Weighted Avg (F)</span>
-                    <strong className="kpi-value mono" data-testid="kpi-fill-avg">
-                      {analysis.fillAveragePrice !== null
-                        ? `${analysis.fillAveragePrice} ${analysis.instrument.quoteCurrency}`
-                        : 'Unavailable'}
-                    </strong>
-                    <span className="kpi-sub mono">
-                      Q = {analysis.filledQuantity} / {analysis.submittedQuantity}{' '}
-                      {analysis.instrument.baseAsset} ({analysis.fillPercentage}%)
-                    </span>
-                  </div>
-
-                  <div className="kpi-card">
-                    <span className="kpi-label">
-                      {activeBenchmark === 'ARRIVAL_MIDPOINT'
-                        ? 'Arrival Midpoint (A)'
-                        : 'Market Interval VWAP (M)'}
-                    </span>
-                    <strong className="kpi-value mono" data-testid="kpi-benchmark-price">
-                      {activeBenchmarkOutcome.benchmarkPrice !== null
-                        ? `${activeBenchmarkOutcome.benchmarkPrice} ${analysis.instrument.quoteCurrency}`
-                        : 'Unavailable'}
-                    </strong>
-                    <span className="kpi-sub mono" data-testid="kpi-benchmark-meta">
-                      {activeBenchmark === 'ARRIVAL_MIDPOINT'
-                        ? analysis.arrivalQuote
-                          ? `${analysis.arrivalQuote.quoteId} · Age: ${analysis.arrivalQuote.quoteAgeMs} ms${analysis.arrivalQuote.isStale ? ' (STALE)' : ''}`
-                          : 'No pre-submission quote'
-                        : `${analysis.intervalMarketPrintCount} print(s) · Vol: ${analysis.intervalMarketVolume} ${analysis.instrument.baseAsset}`}
-                    </span>
-                  </div>
-
-                  <div className="kpi-card">
-                    <span className="kpi-label">Price Cost</span>
-                    <strong
-                      className={`kpi-value mono ${costToneClass(activeBenchmarkOutcome.priceCostBps)}`}
-                      data-testid="kpi-price-cost"
-                    >
-                      {formatBps(activeBenchmarkOutcome.priceCostBps)}
-                    </strong>
-                    <span className="kpi-sub mono">
-                      10,000 × s × (F − B) / B (s = {analysis.order.side === 'BUY' ? '+1' : '-1'})
-                    </span>
-                  </div>
-
-                  <div className="kpi-card">
-                    <span className="kpi-label">Signed Fee Cost</span>
-                    <strong
-                      className={`kpi-value mono ${costToneClass(activeBenchmarkOutcome.feeCostBps)}`}
-                      data-testid="kpi-fee-cost"
-                    >
-                      {formatBps(activeBenchmarkOutcome.feeCostBps)}
-                    </strong>
-                    <span className="kpi-sub mono">
-                      {analysis.totalSignedFeeQuote !== null
-                        ? `Total fee: ${analysis.totalSignedFeeQuote} ${analysis.feeCurrency}`
-                        : 'Fee currency unsupported or zero fills'}
-                    </span>
-                  </div>
-
-                  <div className="kpi-card kpi-card-highlight">
-                    <span className="kpi-label">All-In Cost ({activeBenchmark === 'ARRIVAL_MIDPOINT' ? 'vs Arrival' : 'vs VWAP'})</span>
-                    <strong
-                      className={`kpi-value mono ${costToneClass(activeBenchmarkOutcome.allInCostBps)}`}
-                      data-testid="kpi-all-in-cost"
-                    >
-                      {formatBps(activeBenchmarkOutcome.allInCostBps)}
-                    </strong>
-                    <span className="kpi-sub mono">
-                      {activeBenchmark === 'ARRIVAL_MIDPOINT'
-                        ? `Interval VWAP: ${analysis.intervalVwapBenchmark.benchmarkPrice ?? 'Unavailable'}`
-                        : `Arrival All-In: ${formatBps(analysis.arrivalBenchmark.allInCostBps)}`}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Raw Arithmetic Inspection Box (Page 6: inspect raw numbers behind benchmark change) */}
-                <div className="arithmetic-box">
-                  <div className="arithmetic-row">
-                    <span className="metric-label">Exact Arithmetic Policy</span>
-                    <span className="mono">{analysis.benchmarkPolicy.costFormula}</span>
-                  </div>
-                  <div className="arithmetic-row">
-                    <span className="metric-label">Both Benchmarks Side-by-Side</span>
-                    <span className="mono" data-testid="side-by-side-summary">
-                      Arrival Mid: {analysis.arrivalBenchmark.benchmarkPrice ?? 'N/A'} (All-in{' '}
-                      {formatBps(analysis.arrivalBenchmark.allInCostBps)}) | Interval VWAP:{' '}
-                      <strong data-testid="interval-vwap-value">
-                        {analysis.intervalVwapBenchmark.benchmarkPrice ?? 'N/A'}
-                      </strong>{' '}
-                      (Price {formatBps(analysis.intervalVwapBenchmark.priceCostBps)}, All-in{' '}
-                      {formatBps(analysis.intervalVwapBenchmark.allInCostBps)})
-                    </span>
-                  </div>
-                  {analysis.auditNotices.length > 0 && (
-                    <div className="arithmetic-row">
-                      <span className="metric-label">Audit Notices</span>
-                      <span className="mono">{analysis.auditNotices.join(' · ')}</span>
-                    </div>
-                  )}
-                </div>
+                {/* Executive Narrative + Price Ruler + Benchmark Switch + KPI Cards */}
+                <TradeSummaryHero
+                  analysis={analysis}
+                  activeBenchmark={activeBenchmark}
+                  onChangeBenchmark={setActiveBenchmark}
+                />
 
                 {/* Timeline Chart */}
                 <ExecutionChart
@@ -444,241 +339,249 @@ export function App() {
                   onSelectFill={setSelectedFillId}
                 />
 
-                {/* Plain Fill-by-Fill Data Table (linked to plotted points) */}
+                {/* Clean Tabbed Evidence View */}
                 <div className="table-panel">
                   <div className="panel-header">
-                    <h3>Linked Execution Fills ({analysis.fills.length})</h3>
-                    <span className="muted-hint">
-                      Prevailing bid/ask resolved strictly at each fill receiptTimeMs
-                    </span>
+                    <div className="detail-tabs" role="tablist" aria-label="Drilldown evidence tabs">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailTab === 'FILLS'}
+                        className={`tab-btn ${detailTab === 'FILLS' ? 'active' : ''}`}
+                        onClick={() => setDetailTab('FILLS')}
+                      >
+                        Linked Fills ({analysis.fills.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailTab === 'MARKET_DATA'}
+                        className={`tab-btn ${detailTab === 'MARKET_DATA' ? 'active' : ''}`}
+                        onClick={() => setDetailTab('MARKET_DATA')}
+                      >
+                        Market Quotes & Prints ({drilldown.timeline.quotes.length + drilldown.timeline.trades.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailTab === 'AUDIT_AND_MATH'}
+                        className={`tab-btn ${detailTab === 'AUDIT_AND_MATH' ? 'active' : ''}`}
+                        onClick={() => setDetailTab('AUDIT_AND_MATH')}
+                      >
+                        Causality, Conflicts & Formula
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailTab === 'BURST'}
+                        className={`tab-btn ${detailTab === 'BURST' ? 'active' : ''}`}
+                        onClick={() => setDetailTab('BURST')}
+                      >
+                        5k Burst Profiler
+                      </button>
+                    </div>
                   </div>
-                  <div className="table-scroll" data-testid="fills-table-scroll">
-                    <table className="data-table" data-testid="fills-table">
-                      <thead>
-                        <tr>
-                          <th>Fill ID</th>
-                          <th>Role</th>
-                          <th>Receipt Δ</th>
-                          <th>Seq</th>
-                          <th>Qty ({analysis.instrument.baseAsset})</th>
-                          <th>Price ({analysis.instrument.quoteCurrency})</th>
-                          <th>Prevailing Quote (Bid / Ask)</th>
-                          <th>Quote Age</th>
-                          <th>vs Arrival</th>
-                          <th>vs Prev Mid</th>
-                          <th>Signed Fee</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {analysis.fills.length === 0 ? (
+
+                  {detailTab === 'FILLS' && (
+                    <div className="table-scroll" data-testid="fills-table-scroll">
+                      <table className="data-table" data-testid="fills-table">
+                        <thead>
                           <tr>
-                            <td colSpan={11} className="empty-cell">
-                              No fills linked to this parent order.
-                            </td>
+                            <th>Fill ID</th>
+                            <th>Role</th>
+                            <th>Timing</th>
+                            <th>Qty ({analysis.instrument.baseAsset})</th>
+                            <th>Fill Price</th>
+                            <th>Market Bid / Ask at Fill</th>
+                            <th>Quote Age</th>
+                            <th>vs Arrival</th>
+                            <th>vs Prev Mid</th>
+                            <th>Fee / Rebate</th>
                           </tr>
-                        ) : (
-                          analysis.fills.map((f) => {
-                            const isSelected = selectedFillId === f.venueFillId;
-                            return (
-                              <tr
-                                key={f.venueFillId}
-                                data-testid={`fill-row-${f.venueFillId}`}
-                                className={isSelected ? 'selected-row' : ''}
-                                onClick={() =>
-                                  setSelectedFillId(isSelected ? null : f.venueFillId)
-                                }
-                              >
-                                <td className="mono">{f.venueFillId}</td>
-                                <td>{f.liquidityRole}</td>
+                        </thead>
+                        <tbody>
+                          {analysis.fills.length === 0 ? (
+                            <tr>
+                              <td colSpan={10} className="empty-cell">
+                                No fills executed for this parent order.
+                              </td>
+                            </tr>
+                          ) : (
+                            analysis.fills.map((f) => {
+                              const isSelected = selectedFillId === f.venueFillId;
+                              return (
+                                <tr
+                                  key={f.venueFillId}
+                                  data-testid={`fill-row-${f.venueFillId}`}
+                                  className={isSelected ? 'selected-row' : ''}
+                                  onClick={() =>
+                                    setSelectedFillId(isSelected ? null : f.venueFillId)
+                                  }
+                                >
+                                  <td className="mono">{f.venueFillId}</td>
+                                  <td>
+                                    <span className="role-pill">{f.liquidityRole}</span>
+                                  </td>
+                                  <td className="mono">
+                                    +{f.receiptTimeMs - analysis.order.submissionTimeMs} ms
+                                  </td>
+                                  <td className="mono">{f.quantity}</td>
+                                  <td className="mono">${f.price}</td>
+                                  <td className="mono">
+                                    {f.prevailingQuote
+                                      ? `$${f.prevailingQuote.bidPrice} / $${f.prevailingQuote.askPrice}`
+                                      : 'Unavailable'}
+                                  </td>
+                                  <td className="mono">
+                                    {f.prevailingQuote ? `${f.prevailingQuote.quoteAgeMs} ms` : '—'}
+                                  </td>
+                                  <td className={`mono ${costToneClass(f.slippageVsArrivalBps)}`}>
+                                    {formatSignedBps(f.slippageVsArrivalBps)}
+                                  </td>
+                                  <td className={`mono ${costToneClass(f.slippageVsPrevailingMidBps)}`}>
+                                    {formatSignedBps(f.slippageVsPrevailingMidBps)}
+                                  </td>
+                                  <td className="mono">
+                                    {f.feeAmount} {f.feeCurrency}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {detailTab === 'MARKET_DATA' && (
+                    <div className="market-data-stack">
+                      <h4 className="subtable-title">
+                        Quotes ({drilldown.timeline.quotes.length} shown of{' '}
+                        {drilldown.timeline.totalQuotesInDataset})
+                      </h4>
+                      <div className="table-scroll">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Quote ID</th>
+                              <th>Window Phase</th>
+                              <th>Event Δ</th>
+                              <th>Receipt Δ</th>
+                              <th>Seq</th>
+                              <th>Bid</th>
+                              <th>Ask</th>
+                              <th>Midpoint</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {drilldown.timeline.quotes.map((q) => (
+                              <tr key={q.quoteId}>
+                                <td className="mono">{q.quoteId}</td>
+                                <td>
+                                  <span className={`phase-chip phase-${q.phase.toLowerCase()}`}>
+                                    {q.phase}
+                                  </span>
+                                </td>
                                 <td className="mono">
-                                  +{f.receiptTimeMs - analysis.order.submissionTimeMs} ms
-                                </td>
-                                <td className="mono">{f.ingestionSeq}</td>
-                                <td className="mono">{f.quantity}</td>
-                                <td className="mono">{f.price}</td>
-                                <td className="mono">
-                                  {f.prevailingQuote
-                                    ? `${f.prevailingQuote.bidPrice} / ${f.prevailingQuote.askPrice} (${f.prevailingQuote.quoteId})`
-                                    : 'Unavailable'}
+                                  {q.eventTimeMs - analysis.order.submissionTimeMs} ms
                                 </td>
                                 <td className="mono">
-                                  {f.prevailingQuote ? `${f.prevailingQuote.quoteAgeMs} ms` : '—'}
+                                  {q.receiptTimeMs - analysis.order.submissionTimeMs} ms
                                 </td>
-                                <td className={`mono ${costToneClass(f.slippageVsArrivalBps)}`}>
-                                  {formatBps(f.slippageVsArrivalBps)}
-                                </td>
-                                <td className={`mono ${costToneClass(f.slippageVsPrevailingMidBps)}`}>
-                                  {formatBps(f.slippageVsPrevailingMidBps)}
-                                </td>
-                                <td className="mono">
-                                  {f.feeAmount} {f.feeCurrency}
-                                </td>
+                                <td className="mono">{q.ingestionSeq}</td>
+                                <td className="mono">${q.bidPrice}</td>
+                                <td className="mono">${q.askPrice}</td>
+                                <td className="mono">${q.midpoint}</td>
                               </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
 
-                {/* Raw Input Rows & Provenance Audit Tabs */}
-                <div className="table-panel">
-                  <div className="panel-header">
-                    <h3>Raw Input Audit Trail (Parquet Source)</h3>
-                    <div className="audit-tabs">
-                      {(
-                        [
-                          ['QUOTES', `Quotes (${drilldown.timeline.quotes.length})`],
-                          ['TRADES', `Market Prints (${drilldown.timeline.trades.length})`],
-                          [
-                            'CONFLICTS_AND_DEDUP',
-                            `Conflicts & Late (${analysis.conflictingFills.length + analysis.excludedLateQuotes.length})`,
-                          ],
-                          ['MANIFEST', 'Manifest & Policy'],
-                        ] as const
-                      ).map(([tab, label]) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          className={`tab-btn ${auditTab === tab ? 'active' : ''}`}
-                          onClick={() => setAuditTab(tab)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {auditTab === 'QUOTES' && (
-                    <div className="table-scroll">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Quote ID</th>
-                            <th>Phase</th>
-                            <th>Event Time Δ</th>
-                            <th>Receipt Time Δ</th>
-                            <th>Seq</th>
-                            <th>Bid</th>
-                            <th>Ask</th>
-                            <th>Midpoint</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {drilldown.timeline.quotes.map((q) => (
-                            <tr key={q.quoteId}>
-                              <td className="mono">{q.quoteId}</td>
-                              <td>
-                                <span className={`phase-chip phase-${q.phase.toLowerCase()}`}>
-                                  {q.phase}
-                                </span>
-                              </td>
-                              <td className="mono">
-                                {q.eventTimeMs - analysis.order.submissionTimeMs} ms
-                              </td>
-                              <td className="mono">
-                                {q.receiptTimeMs - analysis.order.submissionTimeMs} ms
-                              </td>
-                              <td className="mono">{q.ingestionSeq}</td>
-                              <td className="mono">{q.bidPrice}</td>
-                              <td className="mono">{q.askPrice}</td>
-                              <td className="mono">{q.midpoint}</td>
+                      <h4 className="subtable-title">
+                        Market Prints ({drilldown.timeline.trades.length} shown of{' '}
+                        {drilldown.timeline.totalTradesInDataset})
+                      </h4>
+                      <div className="table-scroll">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Trade ID</th>
+                              <th>Window Phase</th>
+                              <th>Receipt Δ</th>
+                              <th>Seq</th>
+                              <th>Aggressor</th>
+                              <th>Price</th>
+                              <th>Qty</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {drilldown.timeline.trades.map((t) => (
+                              <tr key={t.tradeId}>
+                                <td className="mono">{t.tradeId}</td>
+                                <td>
+                                  <span className={`phase-chip phase-${t.phase.toLowerCase()}`}>
+                                    {t.phase}
+                                  </span>
+                                </td>
+                                <td className="mono">
+                                  {t.receiptTimeMs - analysis.order.submissionTimeMs} ms
+                                </td>
+                                <td className="mono">{t.ingestionSeq}</td>
+                                <td>{t.aggressorSide}</td>
+                                <td className="mono">${t.price}</td>
+                                <td className="mono">{t.quantity}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
 
-                  {auditTab === 'TRADES' && (
-                    <div className="table-scroll">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Trade ID</th>
-                            <th>Phase</th>
-                            <th>Receipt Time Δ</th>
-                            <th>Seq</th>
-                            <th>Side</th>
-                            <th>Price</th>
-                            <th>Quantity</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {drilldown.timeline.trades.map((t) => (
-                            <tr key={t.tradeId}>
-                              <td className="mono">{t.tradeId}</td>
-                              <td>
-                                <span className={`phase-chip phase-${t.phase.toLowerCase()}`}>
-                                  {t.phase}
-                                </span>
-                              </td>
-                              <td className="mono">
-                                {t.receiptTimeMs - analysis.order.submissionTimeMs} ms
-                              </td>
-                              <td className="mono">{t.ingestionSeq}</td>
-                              <td>{t.aggressorSide}</td>
-                              <td className="mono">{t.price}</td>
-                              <td className="mono">{t.quantity}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {auditTab === 'CONFLICTS_AND_DEDUP' && (
+                  {detailTab === 'AUDIT_AND_MATH' && (
                     <div className="audit-details">
-                      <p className="mono">
-                        Duplicate Fills Ignored: {analysis.duplicateFillsIgnored} · Conflicting Fill
-                        IDs: {analysis.conflictingFills.length} · Excluded Late Quotes:{' '}
-                        {analysis.excludedLateQuotes.length} · Invalid Quotes Skipped:{' '}
-                        {analysis.invalidQuotesSkipped}
-                      </p>
-                      {analysis.excludedLateQuotes.length > 0 && (
-                        <div className="sub-audit-block">
-                          <h4>Excluded Late-Arriving Quotes (Causality Protection)</h4>
-                          {analysis.excludedLateQuotes.map((ex) => (
-                            <div key={ex.quote.quoteId} className="mono audit-item">
-                              {ex.quote.quoteId}: eventTime Δ = {ex.eventTimeDeltaMs} ms, receiptTime
-                              Δ = +{ex.receiptTimeDeltaMs} ms (arrived after submit; excluded from
-                              arrival midpoint {ex.midpoint}).
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {analysis.conflictingFills.length > 0 && (
-                        <div className="sub-audit-block">
-                          <h4>Conflicting Duplicate Venue Fill IDs</h4>
-                          {analysis.conflictingFills.map((c) => (
-                            <div key={c.venueFillId} className="mono audit-item">
-                              {c.venueFillId}: differing fields [{c.differingFields.join(', ')}] —
-                              existing price {c.existing.price} vs conflicting price{' '}
-                              {c.conflicting.price}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <div className="audit-block">
+                        <h4>Exact Calculation & Benchmark Rules</h4>
+                        <p className="mono audit-text">{analysis.benchmarkPolicy.costFormula}</p>
+                        <p className="mono audit-text">{analysis.benchmarkPolicy.arrivalPolicy}</p>
+                        <p className="mono audit-text">{analysis.benchmarkPolicy.intervalVwapPolicy}</p>
+                        <p className="mono audit-text">{analysis.benchmarkPolicy.roundingPolicy}</p>
+                      </div>
+
+                      <div className="audit-block">
+                        <h4>Data Quality & Causality Diagnostics</h4>
+                        <p className="mono audit-text">
+                          Duplicate Fills Ignored: {analysis.duplicateFillsIgnored} · Conflicting
+                          Fill IDs: {analysis.conflictingFills.length} · Excluded Late Quotes:{' '}
+                          {analysis.excludedLateQuotes.length} · Invalid Quotes Skipped:{' '}
+                          {analysis.invalidQuotesSkipped}
+                        </p>
+                        {analysis.excludedLateQuotes.map((ex) => (
+                          <div key={ex.quote.quoteId} className="mono audit-item">
+                            Excluded Late Trap: {ex.quote.quoteId} (event {ex.eventTimeDeltaMs}ms,
+                            receipt +{ex.receiptTimeDeltaMs}ms, mid ${ex.midpoint})
+                          </div>
+                        ))}
+                        {analysis.conflictingFills.map((c) => (
+                          <div key={c.venueFillId} className="mono audit-item">
+                            Conflict {c.venueFillId}: differing [{c.differingFields.join(', ')}] —
+                            existing ${c.existing.price} vs conflicting ${c.conflicting.price}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="audit-block">
+                        <h4>Manifest & Provenance JSON</h4>
+                        <pre className="manifest-json mono">
+                          {JSON.stringify(drilldown.manifest, null, 2)}
+                        </pre>
+                      </div>
                     </div>
                   )}
 
-                  {auditTab === 'MANIFEST' && (
-                    <pre className="manifest-json mono">
-                      {JSON.stringify(
-                        {
-                          manifest: drilldown.manifest,
-                          benchmarkPolicy: analysis.benchmarkPolicy,
-                        },
-                        null,
-                        2,
-                      )}
-                    </pre>
-                  )}
+                  {detailTab === 'BURST' && <BurstProfiler datasetId={selectedDatasetId} />}
                 </div>
-
-                {/* Live Burst Replay & Frame-Time Profiler */}
-                <BurstProfiler datasetId={selectedDatasetId} />
               </>
             )}
           </section>
