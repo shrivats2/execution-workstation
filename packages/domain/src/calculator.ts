@@ -1,3 +1,4 @@
+import { evaluateL2BookWalk } from './bookwalk.js';
 import { ExactRational } from './decimal.js';
 import type {
   BenchmarkOutcome,
@@ -6,6 +7,7 @@ import type {
   ExcludedLateQuote,
   ExecutionStatus,
   FillConflictRecord,
+  L2OrderBookSnapshot,
   MarketQuote,
   MarketTrade,
   MissingReasonCode,
@@ -226,8 +228,9 @@ export function evaluateOrderExecution(params: {
   fills: readonly OrderFill[];
   quotes: readonly MarketQuote[];
   marketTrades: readonly MarketTrade[];
+  l2Snapshots?: readonly L2OrderBookSnapshot[];
 }): OrderExecutionAnalysis {
-  const { manifest, order, fills, quotes, marketTrades } = params;
+  const { manifest, order, fills, quotes, marketTrades, l2Snapshots = [] } = params;
   const multiplier = ExactRational.parse(manifest.instrument.multiplier);
   const submittedQty = ExactRational.parse(order.submittedQuantity);
   const quoteCurrency = manifest.instrument.quoteCurrency;
@@ -600,6 +603,18 @@ export function evaluateOrderExecution(params: {
     reasonCodes: Array.from(new Set(intervalReasonCodes)),
   });
 
+  const l2BookWalk = evaluateL2BookWalk({
+    snapshots: l2Snapshots,
+    venue: order.venue,
+    instrument: order.instrument,
+    side: order.side,
+    targetQuantity: totalFilledQty.isPositive() ? totalFilledQty : submittedQty,
+    submissionTimeMs: order.submissionTimeMs,
+    maxQuoteAgeMs: manifest.maxQuoteAgeMs,
+    arrivalMidpoint: arrivalMidRational,
+    fillAveragePrice: fillAvgRational,
+  });
+
   return {
     datasetId: manifest.datasetId,
     order,
@@ -635,6 +650,7 @@ export function evaluateOrderExecution(params: {
     excludedLateQuotes,
     fills: evaluatedFills,
     eligibleIntervalPrints,
+    l2BookWalk,
     benchmarkPolicy: {
       arrivalPolicy: `Last valid uncrossed midpoint with receiptTimeMs <= submissionTimeMs (ties broken by ingestionSeq ASC); max quote age ${manifest.maxQuoteAgeMs} ms.`,
       intervalVwapPolicy:

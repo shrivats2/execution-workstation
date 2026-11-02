@@ -115,6 +115,48 @@ export interface MarketTrade {
   readonly ingestionSeq: number;
 }
 
+export interface L2PriceLevel {
+  readonly price: string;
+  readonly size: string;
+}
+
+export interface L2OrderBookSnapshot {
+  readonly snapshotId: string;
+  readonly venue: string;
+  readonly instrument: string;
+  readonly eventTimeMs: number;
+  readonly receiptTimeMs: number;
+  readonly ingestionSeq: number;
+  readonly bids: readonly L2PriceLevel[];
+  readonly asks: readonly L2PriceLevel[];
+}
+
+export interface L2BookWalkLevel {
+  readonly levelIndex: number;
+  readonly price: string;
+  readonly availableSize: string;
+  readonly consumedSize: string;
+  readonly cumulativeSize: string;
+  readonly levelNotionalQuote: string;
+}
+
+export interface L2BookWalkAnalysis {
+  readonly status: 'AVAILABLE' | 'UNAVAILABLE';
+  readonly snapshotId: string | null;
+  readonly snapshotReceiptTimeMs: number | null;
+  readonly snapshotAgeMs: number | null;
+  readonly targetQuantity: string;
+  readonly walkedQuantity: string;
+  readonly unfilledQuantity: string;
+  readonly depthExhausted: boolean;
+  readonly levelsConsumed: number;
+  readonly bookWalkVwapPrice: string | null;
+  readonly bookWalkImpactVsArrivalBps: string | null;
+  readonly actualVsBookWalkBps: string | null;
+  readonly levels: readonly L2BookWalkLevel[];
+  readonly reason?: string;
+}
+
 export interface PrevailingQuoteSnapshot {
   readonly quoteId: string;
   readonly bidPrice: string;
@@ -211,6 +253,7 @@ export interface OrderExecutionAnalysis {
   readonly excludedLateQuotes: readonly ExcludedLateQuote[];
   readonly fills: readonly EvaluatedFill[];
   readonly eligibleIntervalPrints: readonly MarketTrade[];
+  readonly l2BookWalk: L2BookWalkAnalysis;
   readonly benchmarkPolicy: {
     readonly arrivalPolicy: string;
     readonly intervalVwapPolicy: string;

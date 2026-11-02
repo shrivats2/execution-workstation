@@ -2,6 +2,8 @@ import { ExactRational, DomainParseError } from './decimal.js';
 import {
   SUPPORTED_SCHEMA_VERSION,
   type DatasetManifest,
+  type L2OrderBookSnapshot,
+  type L2PriceLevel,
   type MarketQuote,
   type MarketTrade,
   type OrderFill,
@@ -9,7 +11,7 @@ import {
 } from './types.js';
 
 export interface RejectedRecord {
-  readonly recordType: 'manifest' | 'order' | 'fill' | 'quote' | 'marketTrade';
+  readonly recordType: 'manifest' | 'order' | 'fill' | 'quote' | 'marketTrade' | 'l2Snapshot';
   readonly recordId: string;
   readonly index: number;
   readonly code: string;
@@ -22,6 +24,7 @@ export interface BoundaryDatasetInput {
   readonly fills: unknown[];
   readonly quotes: unknown[];
   readonly marketTrades: unknown[];
+  readonly l2Snapshots?: unknown[];
 }
 
 export interface ValidatedDataset {
@@ -30,6 +33,7 @@ export interface ValidatedDataset {
   readonly fills: readonly OrderFill[];
   readonly quotes: readonly MarketQuote[];
   readonly marketTrades: readonly MarketTrade[];
+  readonly l2Snapshots: readonly L2OrderBookSnapshot[];
   readonly rejectedRecords: readonly RejectedRecord[];
 }
 
@@ -216,6 +220,7 @@ export function validateDatasetAtBoundary(input: BoundaryDatasetInput): Validate
   const fills: OrderFill[] = [];
   const quotes: MarketQuote[] = [];
   const marketTrades: MarketTrade[] = [];
+  const l2Snapshots: L2OrderBookSnapshot[] = [];
 
   input.orders.forEach((raw, index) => {
     const id = isRecord(raw) && typeof raw.orderId === 'string' ? raw.orderId : `orders[${index}]`;
@@ -358,12 +363,72 @@ export function validateDatasetAtBoundary(input: BoundaryDatasetInput): Validate
     }
   });
 
+  const rawL2 = Array.isArray(input.l2Snapshots) ? input.l2Snapshots : [];
+  if (rawL2.length > MAX_RECORDS_PER_TABLE) {
+    throw new DatasetValidationError(
+      'DATASET_TOO_LARGE',
+      `"l2Snapshots" has ${rawL2.length} rows, exceeding bound ${MAX_RECORDS_PER_TABLE}`,
+    );
+  }
+
+  rawL2.forEach((raw, index) => {
+    const id =
+      isRecord(raw) && typeof raw.snapshotId === 'string'
+        ? raw.snapshotId
+        : `l2Snapshots[${index}]`;
+    try {
+      if (!isRecord(raw)) {
+        throw new DatasetValidationError('INVALID_ROW', 'L2 snapshot must be object');
+      }
+      if (!Array.isArray(raw.bids) || !Array.isArray(raw.asks)) {
+        throw new DatasetValidationError('INVALID_FIELD', 'L2 snapshot bids and asks must be arrays');
+      }
+      const parseLevels = (arr: unknown[], sideName: string): L2PriceLevel[] =>
+        arr.slice(0, 50).map((lvl) => {
+          if (!isRecord(lvl)) {
+            throw new DatasetValidationError('INVALID_FIELD', `${sideName} level must be object`);
+          }
+          return {
+            price: asPositiveDecimalString(lvl.price, `${sideName}.price`),
+            size: asPositiveDecimalString(lvl.size, `${sideName}.size`),
+          };
+        });
+      const bids = parseLevels(raw.bids, 'bids');
+      const asks = parseLevels(raw.asks, 'asks');
+      if (
+        bids[0] &&
+        asks[0] &&
+        ExactRational.parse(bids[0].price).cmp(ExactRational.parse(asks[0].price)) > 0
+      ) {
+        throw new DatasetValidationError(
+          'CROSSED_L2_BOOK',
+          `Crossed L2 snapshot rejected: bestBid ${bids[0].price} > bestAsk ${asks[0].price}`,
+        );
+      }
+      l2Snapshots.push({
+        snapshotId: asNonEmptyString(raw.snapshotId, 'snapshotId'),
+        venue: asNonEmptyString(raw.venue, 'venue'),
+        instrument: asNonEmptyString(raw.instrument, 'instrument'),
+        eventTimeMs: asSafeInt(raw.eventTimeMs, 'eventTimeMs', 0),
+        receiptTimeMs: asSafeInt(raw.receiptTimeMs, 'receiptTimeMs', 0),
+        ingestionSeq: asSafeInt(raw.ingestionSeq, 'ingestionSeq', 0),
+        bids,
+        asks,
+      });
+    } catch (err) {
+      const code = err instanceof DatasetValidationError ? err.code : 'INVALID_ROW';
+      const reason = err instanceof Error ? err.message : String(err);
+      rejectedRecords.push({ recordType: 'l2Snapshot', recordId: id, index, code, reason });
+    }
+  });
+
   return {
     manifest,
     orders,
     fills,
     quotes,
     marketTrades,
+    l2Snapshots,
     rejectedRecords,
   };
 }
