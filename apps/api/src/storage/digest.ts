@@ -9,6 +9,17 @@ export const FIXTURE_DATA_FILES = [
   'market_trades.jsonl',
 ] as const;
 
+export const OPTIONAL_FIXTURE_FILES = ['l2_snapshots.jsonl'] as const;
+
+export async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function computeDatasetDigest(datasetDir: string): Promise<string> {
   const hash = crypto.createHash('sha256');
   for (const fileName of FIXTURE_DATA_FILES) {
@@ -20,6 +31,18 @@ export async function computeDatasetDigest(datasetDir: string): Promise<string> 
     hash.update(normalized);
     if (!normalized.endsWith('\n')) {
       hash.update('\n');
+    }
+  }
+  for (const optFile of OPTIONAL_FIXTURE_FILES) {
+    const filePath = path.join(datasetDir, optFile);
+    if (await fileExists(filePath)) {
+      const raw = await fs.readFile(filePath, 'utf8');
+      const normalized = raw.replace(/\r\n/g, '\n');
+      hash.update(`FILE:${optFile}\n`);
+      hash.update(normalized);
+      if (!normalized.endsWith('\n')) {
+        hash.update('\n');
+      }
     }
   }
   return hash.digest('hex');

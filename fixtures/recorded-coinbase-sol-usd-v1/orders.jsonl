@@ -1,0 +1,2 @@
+{"orderId":"ORD-CB-SWEEP-25","venue":"COINBASE_EXCHANGE","instrument":"SOL-USD","side":"BUY","submittedQuantity":"25","submissionTimeMs":1796042615372,"orderType":"IOC","note":"Synthetic 25 SOL buy evaluated against real recorded Coinbase Exchange L2 book & public trades."}
+{"orderId":"ORD-CB-PASSIVE-40","venue":"COINBASE_EXCHANGE","instrument":"SOL-USD","side":"SELL","submittedQuantity":"40","submissionTimeMs":1796042621753,"orderType":"LIMIT","note":"Synthetic 40 SOL sell evaluated against real recorded Coinbase Exchange L2 depth & prints."}

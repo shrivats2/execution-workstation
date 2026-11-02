@@ -3,17 +3,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   DatasetValidationError,
-  evaluateOrderExecution,
   validateDatasetAtBoundary,
   type DatasetManifest,
+  type L2OrderBookSnapshot,
   type MarketQuote,
   type MarketTrade,
   type OrderFill,
   type ParentOrder,
   type RejectedRecord,
 } from '@ew/domain';
-import { computeDatasetDigest, parseJsonlFile } from './digest.js';
+import { computeDatasetDigest, fileExists, parseJsonlFile } from './digest.js';
 import { type DuckDbStore, sqlPathLiteral } from './duckdb.js';
+import { ExecutionRepository } from './repository.js';
 
 export class IngestionError extends Error {
   readonly code: string;
@@ -33,6 +34,7 @@ export interface IngestDatasetResult {
     readonly fills: number;
     readonly quotes: number;
     readonly marketTrades: number;
+    readonly l2Snapshots: number;
   };
   readonly rejectedRecords: readonly RejectedRecord[];
   readonly parquetFiles: {
@@ -40,6 +42,7 @@ export interface IngestDatasetResult {
     readonly fills: string;
     readonly quotes: string;
     readonly marketTrades: string;
+    readonly l2Snapshots: string;
   };
 }
 
@@ -55,11 +58,13 @@ export async function ingestDatasetDirectory(params: {
     await fs.readFile(path.join(datasetDir, 'manifest.json'), 'utf8'),
   ) as unknown;
 
-  const [rawOrders, rawFills, rawQuotes, rawTrades] = await Promise.all([
+  const l2Path = path.join(datasetDir, 'l2_snapshots.jsonl');
+  const [rawOrders, rawFills, rawQuotes, rawTrades, rawL2] = await Promise.all([
     parseJsonlFile(path.join(datasetDir, 'orders.jsonl')),
     parseJsonlFile(path.join(datasetDir, 'fills.jsonl')),
     parseJsonlFile(path.join(datasetDir, 'quotes.jsonl')),
     parseJsonlFile(path.join(datasetDir, 'market_trades.jsonl')),
+    (await fileExists(l2Path)) ? parseJsonlFile(l2Path) : Promise.resolve([]),
   ]);
 
   let validated;
@@ -70,6 +75,7 @@ export async function ingestDatasetDirectory(params: {
       fills: rawFills,
       quotes: rawQuotes,
       marketTrades: rawTrades,
+      l2Snapshots: rawL2,
     });
   } catch (err) {
     if (err instanceof DatasetValidationError) {
@@ -78,7 +84,8 @@ export async function ingestDatasetDirectory(params: {
     throw err;
   }
 
-  const { manifest, orders, fills, quotes, marketTrades, rejectedRecords } = validated;
+  const { manifest, orders, fills, quotes, marketTrades, l2Snapshots, rejectedRecords } =
+    validated;
 
   // Verify SHA-256 fixture digest strictly
   const actualDigest = await computeDatasetDigest(datasetDir);
@@ -97,6 +104,7 @@ export async function ingestDatasetDirectory(params: {
     fills: path.join(datasetParquetDir, 'fills.parquet'),
     quotes: path.join(datasetParquetDir, 'quotes.parquet'),
     marketTrades: path.join(datasetParquetDir, 'market_trades.parquet'),
+    l2Snapshots: path.join(datasetParquetDir, 'l2_snapshots.parquet'),
   };
 
   await writeTablesToParquet({
@@ -106,30 +114,9 @@ export async function ingestDatasetDirectory(params: {
     fills,
     quotes,
     marketTrades,
+    l2Snapshots,
     parquetFiles,
   });
-
-  // Compute dataset-level data-quality summary using the single pure domain evaluator
-  let duplicateFillsIgnored = 0;
-  let conflictingFillIds = 0;
-  let lateExcludedQuotes = 0;
-  let missingReasonOrders = 0;
-
-  for (const order of orders) {
-    const analysis = evaluateOrderExecution({
-      manifest,
-      order,
-      fills,
-      quotes,
-      marketTrades,
-    });
-    duplicateFillsIgnored += analysis.duplicateFillsIgnored;
-    conflictingFillIds += analysis.conflictingFills.length;
-    lateExcludedQuotes += analysis.excludedLateQuotes.length;
-    if (analysis.missingReasons.length > 0) {
-      missingReasonOrders += 1;
-    }
-  }
 
   await store.withConnection(async (conn) => {
     await conn.run('BEGIN TRANSACTION');
@@ -163,32 +150,21 @@ export async function ingestDatasetDirectory(params: {
       await conn.run(
         `INSERT OR REPLACE INTO dataset_parquet_registry (
           dataset_id, orders_parquet, fills_parquet, quotes_parquet, market_trades_parquet,
-          order_count, fill_count, quote_count, market_trade_count, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP)`,
+          l2_snapshots_parquet, order_count, fill_count, quote_count, market_trade_count,
+          l2_snapshot_count, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)`,
         [
           manifest.datasetId,
           parquetFiles.orders,
           parquetFiles.fills,
           parquetFiles.quotes,
           parquetFiles.marketTrades,
+          parquetFiles.l2Snapshots,
           BigInt(orders.length),
           BigInt(fills.length),
           BigInt(quotes.length),
           BigInt(marketTrades.length),
-        ],
-      );
-
-      await conn.run(
-        `INSERT OR REPLACE INTO data_quality_snapshots (
-          dataset_id, duplicate_fills_ignored, conflicting_fill_ids,
-          late_excluded_quotes, missing_reason_orders, computed_at
-        ) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)`,
-        [
-          manifest.datasetId,
-          BigInt(duplicateFillsIgnored),
-          BigInt(conflictingFillIds),
-          BigInt(lateExcludedQuotes),
-          BigInt(missingReasonOrders),
+          BigInt(l2Snapshots.length),
         ],
       );
 
@@ -234,6 +210,26 @@ export async function ingestDatasetDirectory(params: {
     }
   });
 
+  // Compute data quality snapshots using bounded DuckDB Parquet pushdown queries
+  const repo = new ExecutionRepository(store);
+  const { qualityStats } = await repo.listOrdersWithQuality(manifest.datasetId);
+
+  await store.withConnection(async (conn) => {
+    await conn.run(
+      `INSERT OR REPLACE INTO data_quality_snapshots (
+        dataset_id, duplicate_fills_ignored, conflicting_fill_ids,
+        late_excluded_quotes, missing_reason_orders, computed_at
+      ) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)`,
+      [
+        manifest.datasetId,
+        BigInt(qualityStats.duplicateFillsIgnored),
+        BigInt(qualityStats.conflictingFillIds),
+        BigInt(qualityStats.lateExcludedQuotes),
+        BigInt(qualityStats.missingReasonOrders),
+      ],
+    );
+  });
+
   return {
     runId,
     datasetId: manifest.datasetId,
@@ -243,6 +239,7 @@ export async function ingestDatasetDirectory(params: {
       fills: fills.length,
       quotes: quotes.length,
       marketTrades: marketTrades.length,
+      l2Snapshots: l2Snapshots.length,
     },
     rejectedRecords,
     parquetFiles,
@@ -256,14 +253,16 @@ async function writeTablesToParquet(params: {
   fills: readonly OrderFill[];
   quotes: readonly MarketQuote[];
   marketTrades: readonly MarketTrade[];
+  l2Snapshots: readonly L2OrderBookSnapshot[];
   parquetFiles: {
     readonly orders: string;
     readonly fills: string;
     readonly quotes: string;
     readonly marketTrades: string;
+    readonly l2Snapshots: string;
   };
 }): Promise<void> {
-  const { store, orders, fills, quotes, marketTrades, parquetFiles } = params;
+  const { store, orders, fills, quotes, marketTrades, l2Snapshots, parquetFiles } = params;
 
   await store.withConnection(async (conn) => {
     await conn.run(`
@@ -313,6 +312,16 @@ async function writeTablesToParquet(params: {
         event_time_ms BIGINT,
         receipt_time_ms BIGINT,
         ingestion_seq BIGINT
+      );
+      CREATE OR REPLACE TEMP TABLE tmp_l2_snapshots (
+        snapshot_id VARCHAR,
+        venue VARCHAR,
+        instrument VARCHAR,
+        event_time_ms BIGINT,
+        receipt_time_ms BIGINT,
+        ingestion_seq BIGINT,
+        bids_json VARCHAR,
+        asks_json VARCHAR
       );
     `);
 
@@ -396,6 +405,24 @@ async function writeTablesToParquet(params: {
       tradeApp.closeSync();
     }
 
+    const l2App = await conn.createAppender('tmp_l2_snapshots');
+    try {
+      for (const s of l2Snapshots) {
+        l2App.appendVarchar(s.snapshotId);
+        l2App.appendVarchar(s.venue);
+        l2App.appendVarchar(s.instrument);
+        l2App.appendBigInt(BigInt(s.eventTimeMs));
+        l2App.appendBigInt(BigInt(s.receiptTimeMs));
+        l2App.appendBigInt(BigInt(s.ingestionSeq));
+        l2App.appendVarchar(JSON.stringify(s.bids));
+        l2App.appendVarchar(JSON.stringify(s.asks));
+        l2App.endRow();
+      }
+      l2App.flushSync();
+    } finally {
+      l2App.closeSync();
+    }
+
     await conn.run(`
       COPY (SELECT * FROM tmp_orders ORDER BY submission_time_ms ASC, order_id ASC)
       TO ${sqlPathLiteral(parquetFiles.orders)} (FORMAT PARQUET, COMPRESSION ZSTD);
@@ -408,6 +435,9 @@ async function writeTablesToParquet(params: {
 
       COPY (SELECT * FROM tmp_market_trades ORDER BY receipt_time_ms ASC, ingestion_seq ASC, trade_id ASC)
       TO ${sqlPathLiteral(parquetFiles.marketTrades)} (FORMAT PARQUET, COMPRESSION ZSTD);
+
+      COPY (SELECT * FROM tmp_l2_snapshots ORDER BY receipt_time_ms ASC, ingestion_seq ASC, snapshot_id ASC)
+      TO ${sqlPathLiteral(parquetFiles.l2Snapshots)} (FORMAT PARQUET, COMPRESSION ZSTD);
     `);
   });
 }

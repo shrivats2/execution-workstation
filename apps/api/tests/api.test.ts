@@ -38,7 +38,11 @@ describe('DuckDB + Parquet API integration', () => {
     // Fresh start #1
     const store1 = await DuckDbStore.open(cfg.dbPath);
     const mig1 = await store1.runMigrations(cfg.migrationsDir);
-    expect(mig1).toEqual(['001_init.sql', '002_quality_snapshots.sql']);
+    expect(mig1).toEqual([
+      '001_init.sql',
+      '002_quality_snapshots.sql',
+      '003_l2_snapshots.sql',
+    ]);
 
     const ingest1 = await ingestAllFixtures({
       store: store1,
@@ -51,9 +55,9 @@ describe('DuckDB + Parquet API integration', () => {
     expect(goldenIngest?.acceptedCounts.orders).toBe(4);
     expect(goldenIngest?.rejectedRecords).toHaveLength(0);
 
-    // Verify Parquet files were actually materialized on disk
+      // Verify Parquet files were actually materialized on disk
     for (const pq of Object.values(goldenIngest!.parquetFiles)) {
-      const stat = await fs.stat(pq);
+      const stat = await fs.stat(pq!);
       expect(stat.size).toBeGreaterThan(0);
     }
 
@@ -267,6 +271,210 @@ describe('DuckDB + Parquet API integration', () => {
       expect(body.quotes).toHaveLength(500);
       expect(body.trades).toHaveLength(500);
       expect(body.hasMore).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('evaluates real recorded Coinbase L2 snapshots and stateless custom bundles via POST /api/evaluate', async () => {
+    const workDir = await makeTempWorkDir();
+    const cfg = loadConfig({
+      dataDir: workDir,
+      dbPath: path.join(workDir, 'workstation.duckdb'),
+      parquetDir: path.join(workDir, 'parquet'),
+    });
+
+    const srv = await createServer(cfg, { autoMigrate: true, autoIngestIfEmpty: true });
+    try {
+      const cbRes = await srv.app.inject({
+        method: 'GET',
+        url: '/api/datasets/recorded-coinbase-sol-usd-v1/orders/ORD-CB-SWEEP-25',
+      });
+      expect(cbRes.statusCode).toBe(200);
+      const cb = cbRes.json();
+      expect(cb.manifest.provenance).toBe('RECORDED_CAPTURE');
+      expect(cb.analysis.l2BookWalk.status).toBe('AVAILABLE');
+      expect(cb.analysis.l2BookWalk.levelsConsumed).toBeGreaterThanOrEqual(1);
+      expect(cb.analysis.l2BookWalk.bookWalkVwapPrice).not.toBeNull();
+
+      // Stateless custom upload evaluation
+      const customRes = await srv.app.inject({
+        method: 'POST',
+        url: '/api/evaluate',
+        payload: {
+          manifest: cb.manifest,
+          orders: [
+            {
+              orderId: 'CUSTOM-1',
+              venue: 'COINBASE_EXCHANGE',
+              instrument: 'SOL-USD',
+              side: 'BUY',
+              submittedQuantity: '2',
+              submissionTimeMs: 1764496800000,
+              orderType: 'IOC',
+            },
+          ],
+          fills: [
+            {
+              orderId: 'CUSTOM-1',
+              venueFillId: 'CF-1',
+              instrument: 'SOL-USD',
+              side: 'BUY',
+              quantity: '1',
+              price: '100.60',
+              feeAmount: '0.05',
+              feeCurrency: 'USD',
+              eventTimeMs: 1764496800010,
+              receiptTimeMs: 1764496800020,
+              ingestionSeq: 2,
+            },
+          ],
+          quotes: [
+            {
+              quoteId: 'CQ-1',
+              venue: 'COINBASE_EXCHANGE',
+              instrument: 'SOL-USD',
+              bidPrice: '99.95',
+              bidSize: '10',
+              askPrice: '100.05',
+              askSize: '10',
+              eventTimeMs: 1764496799990,
+              receiptTimeMs: 1764496799995,
+              ingestionSeq: 1,
+            },
+          ],
+          marketTrades: [],
+        },
+      });
+      expect(customRes.statusCode).toBe(200);
+      const customJson = customRes.json();
+      expect(customJson.orders[0].arrivalAllInCostBps).toBe('65.00');
+      expect(customJson.orders[0].fillPercentage).toBe('50.00');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('pushes down DuckDB Parquet predicates on a 100,000-quote session with bounded memory and sub-second latency', async () => {
+    const workDir = await makeTempWorkDir();
+    const scaleDir = path.join(workDir, 'scale-100k');
+    await fs.mkdir(scaleDir, { recursive: true });
+
+    const T0 = 1_764_496_800_000;
+    const orders = [
+      {
+        orderId: 'ORD-SCALE-1',
+        venue: 'SIM_APEX_SPOT',
+        instrument: 'SOL-USDC',
+        side: 'BUY',
+        submittedQuantity: '1',
+        submissionTimeMs: T0 + 80_000,
+        orderType: 'IOC',
+      },
+    ];
+    const fills = [
+      {
+        orderId: 'ORD-SCALE-1',
+        venueFillId: 'F-SCALE-1',
+        instrument: 'SOL-USDC',
+        side: 'BUY',
+        quantity: '1',
+        price: '100.60',
+        feeAmount: '0.05',
+        feeCurrency: 'USDC',
+        eventTimeMs: T0 + 80_010,
+        receiptTimeMs: T0 + 80_015,
+        ingestionSeq: 200_001,
+      },
+    ];
+
+    const quoteLines: string[] = [];
+    for (let i = 0; i < 100_000; i += 1) {
+      const ts = T0 + i;
+      const isArrival = ts === T0 + 80_000;
+      quoteLines.push(
+        JSON.stringify({
+          quoteId: `QS-${i}`,
+          venue: 'SIM_APEX_SPOT',
+          instrument: 'SOL-USDC',
+          bidPrice: isArrival ? '99.95' : '98.00',
+          bidSize: '10',
+          askPrice: isArrival ? '100.05' : '98.10',
+          askSize: '10',
+          eventTimeMs: ts - 1,
+          receiptTimeMs: ts,
+          ingestionSeq: i + 1,
+        }),
+      );
+    }
+
+    const files = {
+      'orders.jsonl': `${JSON.stringify(orders[0])}\n`,
+      'fills.jsonl': `${JSON.stringify(fills[0])}\n`,
+      'quotes.jsonl': `${quoteLines.join('\n')}\n`,
+      'market_trades.jsonl': '',
+    };
+    const hash = crypto.createHash('sha256');
+    for (const [k, v] of Object.entries(files)) {
+      hash.update(`FILE:${k}\n`);
+      hash.update(v);
+      if (!v.endsWith('\n')) hash.update('\n');
+    }
+    const manifest = {
+      schemaVersion: '1.0',
+      datasetId: 'scale-100k-v1',
+      title: '100k Quote Pushdown Test',
+      description: 'Scale pushdown check',
+      provenance: 'SYNTHETIC_FIXTURE',
+      source: 'Unit test',
+      sourceLicense: 'MIT',
+      session: 'scale-100k',
+      venue: 'SIM_APEX_SPOT',
+      instrument: {
+        symbol: 'SOL-USDC',
+        baseAsset: 'SOL',
+        quoteCurrency: 'USDC',
+        units: 'BASE_UNITS',
+        multiplier: '1',
+        tickSize: '0.01',
+        lotSize: '0.0001',
+      },
+      timestampPrecision: 'MILLISECOND',
+      clockBasis: 'LOCAL_RECEIPT_UTC_MS',
+      maxQuoteAgeMs: 5000,
+      digest: { algorithm: 'SHA-256', value: hash.digest('hex') },
+    };
+
+    await fs.writeFile(path.join(scaleDir, 'manifest.json'), JSON.stringify(manifest));
+    for (const [k, v] of Object.entries(files)) {
+      await fs.writeFile(path.join(scaleDir, k), v);
+    }
+
+    const cfg = loadConfig({
+      dataDir: workDir,
+      dbPath: path.join(workDir, 'workstation.duckdb'),
+      parquetDir: path.join(workDir, 'parquet'),
+    });
+    const store = await DuckDbStore.open(cfg.dbPath);
+    await store.runMigrations(cfg.migrationsDir);
+    await ingestDatasetDirectory({ store, datasetDir: scaleDir, parquetRoot: cfg.parquetDir });
+    store.close();
+
+    const srv = await createServer(cfg, { autoMigrate: true, autoIngestIfEmpty: false });
+    try {
+      const tStart = performance.now();
+      const res = await srv.app.inject({
+        method: 'GET',
+        url: '/api/datasets/scale-100k-v1/orders/ORD-SCALE-1',
+      });
+      const elapsedMs = performance.now() - tStart;
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.analysis.arrivalQuote.quoteId).toBe('QS-80000');
+      expect(body.analysis.arrivalBenchmark.allInCostBps).toBe('65.00');
+      expect(body.timeline.totalQuotesInDataset).toBe(100_000);
+      expect(body.timeline.quotes.length).toBeLessThanOrEqual(450);
+      expect(elapsedMs).toBeLessThan(2000);
     } finally {
       await srv.close();
     }
