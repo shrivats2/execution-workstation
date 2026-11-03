@@ -80,6 +80,10 @@ async function main() {
       baseUrl1,
       '/api/datasets/degraded-cases-v1/orders/ORD-CONFLICT-FILL',
     );
+    const cb1 = await fetchJson(
+      baseUrl1,
+      '/api/datasets/recorded-coinbase-sol-usd-v1/orders/ORD-CB-SWEEP-25',
+    );
 
     await server1.close();
 
@@ -112,8 +116,10 @@ async function main() {
     assert.equal(fx1.body.analysis.arrivalBenchmark.priceCostBps, '60.00');
     assert.equal(fx1.body.analysis.arrivalBenchmark.allInCostBps, null);
     assert.equal(conflict1.body.analysis.missingReasons[0].code, 'CONFLICTING_DUPLICATE_ID');
+    assert.equal(cb1.body.analysis.l2BookWalk.status, 'AVAILABLE');
+    assert.ok(cb1.body.analysis.l2BookWalk.levelsConsumed >= 1);
 
-    console.log('\n[2] Verified Golden & Degraded Results (Real API + DuckDB over Parquet):');
+    console.log('\n[2] Verified Golden, Recorded L2 & Degraded Results (Real API + DuckDB over Parquet):');
     console.log(
       `    - ORD-GOLDEN-BUY      : avg=${buy1.body.analysis.fillAveragePrice}, price=${buy1.body.analysis.arrivalBenchmark.priceCostBps} bps, fee=${buy1.body.analysis.arrivalBenchmark.feeCostBps} bps, all-in=${buy1.body.analysis.arrivalBenchmark.allInCostBps} bps, marketVWAP=${buy1.body.analysis.intervalVwapBenchmark.benchmarkPrice} (excludedLate=${buy1.body.analysis.excludedLateQuotes[0].quote.quoteId})`,
     );
@@ -122,6 +128,9 @@ async function main() {
     );
     console.log(
       `    - ORD-PARTIAL-TWAP    : status=${partial1.body.analysis.executionStatus} (${partial1.body.analysis.fillPercentage}%), residual=${partial1.body.analysis.residualQuantity}, all-in=${partial1.body.analysis.arrivalBenchmark.allInCostBps} bps`,
+    );
+    console.log(
+      `    - ORD-CB-SWEEP-25     : recorded Coinbase L2 sweep VWAP=$${cb1.body.analysis.l2BookWalk.bookWalkVwapPrice} (${cb1.body.analysis.l2BookWalk.levelsConsumed} levels), actual=${cb1.body.analysis.fillAveragePrice}`,
     );
     console.log(
       `    - ORD-STALE-FAIL/PASS : 5001ms=${stale1.body.analysis.missingReasons[0].code}, 5000ms=AVAILABLE (${stalePass1.body.analysis.arrivalBenchmark.priceCostBps} bps)`,

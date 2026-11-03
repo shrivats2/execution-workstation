@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { getOrderDrilldown, listDatasets, listOrders } from './api';
 import { BurstProfiler } from './components/BurstProfiler';
+import { CustomLogModal } from './components/CustomLogModal';
 import { ExecutionChart } from './components/ExecutionChart';
+import { L2BookWalkPanel } from './components/L2BookWalkPanel';
 import { TradeSummaryHero } from './components/TradeSummaryHero';
 import {
   formatClockMs,
@@ -10,10 +12,15 @@ import {
   friendlyOrderLabel,
   orderCardCostBadge,
 } from './formatters';
-import type { DatasetSummary, OrderDrilldownResponse, OrderSummaryItem } from './types';
+import type {
+  CustomEvaluateResponse,
+  DatasetSummary,
+  OrderDrilldownResponse,
+  OrderSummaryItem,
+} from './types';
 
 type ActiveBenchmark = 'ARRIVAL_MIDPOINT' | 'INTERVAL_VWAP';
-type DetailTab = 'FILLS' | 'MARKET_DATA' | 'AUDIT_AND_MATH' | 'BURST';
+type DetailTab = 'FILLS' | 'L2_DEPTH' | 'MARKET_DATA' | 'AUDIT_AND_MATH' | 'BURST';
 
 function costToneClass(bps: string | null): string {
   if (bps === null) return 'tone-muted';
@@ -26,6 +33,9 @@ function costToneClass(bps: string | null): string {
 export function App() {
   const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
   const [selectedDatasetId, setSelectedDatasetId] = useState<string>('');
+  const [customSession, setCustomSession] = useState<CustomEvaluateResponse | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+
   const [orders, setOrders] = useState<OrderSummaryItem[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string>('');
   const [drilldown, setDrilldown] = useState<OrderDrilldownResponse | null>(null);
@@ -63,6 +73,16 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (customSession) {
+      setOrders(customSession.orders);
+      const firstId = customSession.orders[0]?.orderId ?? '';
+      setSelectedOrderId(firstId);
+      setDrilldown(firstId ? (customSession.drilldowns[firstId] ?? null) : null);
+      setDetailTab('FILLS');
+      setSelectedFillId(null);
+      return;
+    }
+
     if (!selectedDatasetId) return;
     const ac = new AbortController();
     setError(null);
@@ -84,9 +104,14 @@ export function App() {
         }
       });
     return () => ac.abort();
-  }, [selectedDatasetId]);
+  }, [selectedDatasetId, customSession]);
 
   useEffect(() => {
+    if (customSession) {
+      setDrilldown(selectedOrderId ? (customSession.drilldowns[selectedOrderId] ?? null) : null);
+      setSelectedFillId(null);
+      return;
+    }
     if (!selectedDatasetId || !selectedOrderId) return;
     const ac = new AbortController();
     setError(null);
@@ -101,12 +126,12 @@ export function App() {
         }
       });
     return () => ac.abort();
-  }, [selectedDatasetId, selectedOrderId]);
+  }, [selectedDatasetId, selectedOrderId, customSession]);
 
-  const activeDataset = useMemo(
-    () => datasets.find((d) => d.manifest.datasetId === selectedDatasetId) ?? null,
-    [datasets, selectedDatasetId],
-  );
+  const activeDatasetManifest = useMemo(() => {
+    if (customSession) return customSession.manifest;
+    return datasets.find((d) => d.manifest.datasetId === selectedDatasetId)?.manifest ?? null;
+  }, [datasets, selectedDatasetId, customSession]);
 
   const handleOrderKeyDown = (idx: number, e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === 'ArrowDown') {
@@ -134,26 +159,48 @@ export function App() {
         </div>
 
         <div className="top-controls">
-          <div className="dataset-picker">
-            <label htmlFor="dataset-select" className="control-label">
-              Session
-            </label>
-            <select
-              id="dataset-select"
-              data-testid="dataset-select"
-              className="dataset-select"
-              value={selectedDatasetId}
-              onChange={(e) => setSelectedDatasetId(e.target.value)}
-            >
-              {datasets.map((d) => (
-                <option key={d.manifest.datasetId} value={d.manifest.datasetId}>
-                  {friendlyDatasetLabel(d.manifest.datasetId)} ({d.counts.orders} orders)
-                </option>
-              ))}
-            </select>
-          </div>
+          {customSession ? (
+            <div className="custom-session-pill">
+              <span>Custom Log: {customSession.manifest.datasetId}</span>
+              <button
+                type="button"
+                className="provenance-toggle"
+                onClick={() => setCustomSession(null)}
+              >
+                Exit Custom Log
+              </button>
+            </div>
+          ) : (
+            <div className="dataset-picker">
+              <label htmlFor="dataset-select" className="control-label">
+                Session
+              </label>
+              <select
+                id="dataset-select"
+                data-testid="dataset-select"
+                className="dataset-select"
+                value={selectedDatasetId}
+                onChange={(e) => setSelectedDatasetId(e.target.value)}
+              >
+                {datasets.map((d) => (
+                  <option key={d.manifest.datasetId} value={d.manifest.datasetId}>
+                    {friendlyDatasetLabel(d.manifest.datasetId)} ({d.counts.orders} orders)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          {activeDataset && (
+          <button
+            type="button"
+            className="provenance-toggle"
+            data-testid="open-upload-modal-btn"
+            onClick={() => setUploadOpen(true)}
+          >
+            Inspect Custom Log
+          </button>
+
+          {activeDatasetManifest && (
             <button
               type="button"
               className={`provenance-toggle ${showProvenance ? 'active' : ''}`}
@@ -165,34 +212,35 @@ export function App() {
         </div>
       </header>
 
-      {activeDataset && showProvenance && (
+      {activeDatasetManifest && showProvenance && (
         <section className="manifest-drawer" data-testid="manifest-strip">
           <div className="manifest-item">
             <span className="manifest-key">Provenance</span>
-            <strong className="mono">{activeDataset.manifest.provenance}</strong>
+            <strong className="mono">{activeDatasetManifest.provenance}</strong>
           </div>
           <div className="manifest-item">
             <span className="manifest-key">Venue & Pair</span>
             <strong className="mono">
-              {activeDataset.manifest.venue} · {activeDataset.manifest.instrument.symbol}
+              {activeDatasetManifest.venue} · {activeDatasetManifest.instrument.symbol}
             </strong>
           </div>
           <div className="manifest-item">
             <span className="manifest-key">Multiplier / Units</span>
             <strong className="mono">
-              {activeDataset.manifest.instrument.multiplier} {activeDataset.manifest.instrument.units}
+              {activeDatasetManifest.instrument.multiplier}{' '}
+              {activeDatasetManifest.instrument.units}
             </strong>
           </div>
           <div className="manifest-item">
             <span className="manifest-key">Clock & Freshness</span>
             <strong className="mono">
-              {activeDataset.manifest.clockBasis} · Max Age {activeDataset.manifest.maxQuoteAgeMs}ms
+              {activeDatasetManifest.clockBasis} · Max Age {activeDatasetManifest.maxQuoteAgeMs}ms
             </strong>
           </div>
           <div className="manifest-item">
             <span className="manifest-key">SHA-256 Digest</span>
-            <strong className="mono" title={activeDataset.manifest.digest.value}>
-              {activeDataset.manifest.digest.value.slice(0, 16)}…
+            <strong className="mono" title={activeDatasetManifest.digest.value}>
+              {activeDatasetManifest.digest.value.slice(0, 16)}…
             </strong>
           </div>
         </section>
@@ -208,7 +256,6 @@ export function App() {
         <div className="loading-state">Loading Parquet datasets from DuckDB…</div>
       ) : (
         <main className="main-grid">
-          {/* Left rail: Clean human-readable Order List */}
           <aside className="order-list-panel" aria-label="Parent orders">
             <div className="panel-header">
               <h2>Orders ({orders.length})</h2>
@@ -248,7 +295,11 @@ export function App() {
                       <span>
                         Avg {ord.fillAveragePrice ? `$${ord.fillAveragePrice}` : '—'}
                       </span>
-                      <span className={costToneClass(ord.arrivalAllInCostBps ?? ord.arrivalPriceCostBps)}>
+                      <span
+                        className={costToneClass(
+                          ord.arrivalAllInCostBps ?? ord.arrivalPriceCostBps,
+                        )}
+                      >
                         {orderCardCostBadge(ord)}
                       </span>
                     </div>
@@ -268,7 +319,6 @@ export function App() {
             </div>
           </aside>
 
-          {/* Right pane: Focused Execution Forensics Drilldown */}
           <section className="drilldown-pane" data-testid="drilldown-pane">
             {analysis && drilldown && (
               <>
@@ -288,6 +338,12 @@ export function App() {
                       >
                         {analysis.executionStatus} ({analysis.fillPercentage}%)
                       </span>
+                      {analysis.l2BookWalk.status === 'AVAILABLE' && (
+                        <span className="l2-badge mono">
+                          L2 Sweep: ${analysis.l2BookWalk.bookWalkVwapPrice} (
+                          {formatSignedBps(analysis.l2BookWalk.actualVsBookWalkBps)} vs sweep)
+                        </span>
+                      )}
                     </div>
                     <p className="order-timestamps mono">
                       {analysis.venue} · {analysis.instrument.symbol} · Submitted{' '}
@@ -301,7 +357,6 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Typed Missing / Stale / Conflict Alert Banner */}
                 {analysis.missingReasons.length > 0 && (
                   <div className="reasons-panel" data-testid="missing-reasons-panel" role="status">
                     {analysis.missingReasons.map((r, i) => (
@@ -318,14 +373,12 @@ export function App() {
                   </div>
                 )}
 
-                {/* Executive Narrative + Price Ruler + Benchmark Switch + KPI Cards */}
                 <TradeSummaryHero
                   analysis={analysis}
                   activeBenchmark={activeBenchmark}
                   onChangeBenchmark={setActiveBenchmark}
                 />
 
-                {/* Timeline Chart */}
                 <ExecutionChart
                   submissionTimeMs={drilldown.timeline.submissionTimeMs}
                   lastFillTimeMs={drilldown.timeline.lastFillTimeMs}
@@ -335,11 +388,11 @@ export function App() {
                   excludedLateQuotes={analysis.excludedLateQuotes}
                   arrivalMidpoint={analysis.arrivalQuote?.midpoint ?? null}
                   intervalVwap={analysis.intervalVwapBenchmark.benchmarkPriceExact}
+                  l2BookWalk={analysis.l2BookWalk}
                   selectedFillId={selectedFillId}
                   onSelectFill={setSelectedFillId}
                 />
 
-                {/* Clean Tabbed Evidence View */}
                 <div className="table-panel">
                   <div className="panel-header">
                     <div className="detail-tabs" role="tablist" aria-label="Drilldown evidence tabs">
@@ -355,11 +408,22 @@ export function App() {
                       <button
                         type="button"
                         role="tab"
+                        aria-selected={detailTab === 'L2_DEPTH'}
+                        data-testid="tab-l2-depth"
+                        className={`tab-btn ${detailTab === 'L2_DEPTH' ? 'active' : ''}`}
+                        onClick={() => setDetailTab('L2_DEPTH')}
+                      >
+                        L2 Book-Walk ({analysis.l2BookWalk.levelsConsumed})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
                         aria-selected={detailTab === 'MARKET_DATA'}
                         className={`tab-btn ${detailTab === 'MARKET_DATA' ? 'active' : ''}`}
                         onClick={() => setDetailTab('MARKET_DATA')}
                       >
-                        Market Quotes & Prints ({drilldown.timeline.quotes.length + drilldown.timeline.trades.length})
+                        Market Quotes & Prints (
+                        {drilldown.timeline.quotes.length + drilldown.timeline.trades.length})
                       </button>
                       <button
                         type="button"
@@ -438,7 +502,9 @@ export function App() {
                                   <td className={`mono ${costToneClass(f.slippageVsArrivalBps)}`}>
                                     {formatSignedBps(f.slippageVsArrivalBps)}
                                   </td>
-                                  <td className={`mono ${costToneClass(f.slippageVsPrevailingMidBps)}`}>
+                                  <td
+                                    className={`mono ${costToneClass(f.slippageVsPrevailingMidBps)}`}
+                                  >
                                     {formatSignedBps(f.slippageVsPrevailingMidBps)}
                                   </td>
                                   <td className="mono">
@@ -451,6 +517,15 @@ export function App() {
                         </tbody>
                       </table>
                     </div>
+                  )}
+
+                  {detailTab === 'L2_DEPTH' && (
+                    <L2BookWalkPanel
+                      l2BookWalk={analysis.l2BookWalk}
+                      side={analysis.order.side}
+                      baseAsset={analysis.instrument.baseAsset}
+                      quoteCurrency={analysis.instrument.quoteCurrency}
+                    />
                   )}
 
                   {detailTab === 'MARKET_DATA' && (
@@ -545,7 +620,9 @@ export function App() {
                         <h4>Exact Calculation & Benchmark Rules</h4>
                         <p className="mono audit-text">{analysis.benchmarkPolicy.costFormula}</p>
                         <p className="mono audit-text">{analysis.benchmarkPolicy.arrivalPolicy}</p>
-                        <p className="mono audit-text">{analysis.benchmarkPolicy.intervalVwapPolicy}</p>
+                        <p className="mono audit-text">
+                          {analysis.benchmarkPolicy.intervalVwapPolicy}
+                        </p>
                         <p className="mono audit-text">{analysis.benchmarkPolicy.roundingPolicy}</p>
                       </div>
 
@@ -580,13 +657,21 @@ export function App() {
                     </div>
                   )}
 
-                  {detailTab === 'BURST' && <BurstProfiler datasetId={selectedDatasetId} />}
+                  {detailTab === 'BURST' && (
+                    <BurstProfiler datasetId={selectedDatasetId} />
+                  )}
                 </div>
               </>
             )}
           </section>
         </main>
       )}
+
+      <CustomLogModal
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        onLoaded={(res) => setCustomSession(res)}
+      />
     </div>
   );
 }

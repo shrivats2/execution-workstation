@@ -13,6 +13,7 @@ export interface DatasetSummary {
     readonly fills: number;
     readonly quotes: number;
     readonly marketTrades: number;
+    readonly l2Snapshots: number;
   };
   readonly dataQuality: {
     readonly duplicateFillsIgnored: number;
@@ -26,8 +27,23 @@ export interface DatasetSummary {
     readonly fills: string;
     readonly quotes: string;
     readonly marketTrades: string;
+    readonly l2Snapshots: string | null;
   };
   readonly lastRunId: string | null;
+}
+
+export interface CustomEvaluateResponse {
+  readonly manifest: DatasetManifest;
+  readonly orders: OrderSummaryItem[];
+  readonly drilldowns: Record<string, OrderDrilldownResponse>;
+  readonly rejectedRecords: readonly RejectedRecord[];
+  readonly counts: {
+    readonly orders: number;
+    readonly fills: number;
+    readonly quotes: number;
+    readonly marketTrades: number;
+    readonly l2Snapshots: number;
+  };
 }
 
 export interface OrderSummaryItem {

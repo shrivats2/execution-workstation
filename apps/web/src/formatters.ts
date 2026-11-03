@@ -15,6 +15,8 @@ export function friendlyOrderLabel(orderId: string): string {
     'ORD-UNSUPPORTED-FX': 'Unsupported Fee Currency (BTC)',
     'ORD-CONFLICT-FILL': 'Conflicting Duplicate Fill ID',
     'ORD-BURST-TWAP': '5,000-Update Burst TWAP',
+    'ORD-CB-SWEEP-25': 'Coinbase L2 Sweep (25 SOL Buy)',
+    'ORD-CB-PASSIVE-40': 'Coinbase L2 Passive/Sweep (40 SOL Sell)',
   };
   return labels[orderId] ?? orderId;
 }
@@ -24,6 +26,7 @@ export function friendlyDatasetLabel(datasetId: string): string {
     'golden-sol-usdc-v1': 'Golden Audit Cases · SOL-USDC',
     'degraded-cases-v1': 'Failure & Boundary Cases · SOL-USDC',
     'busy-burst-5k': '5,000-Event Burst Workload · SOL-USDC',
+    'recorded-coinbase-sol-usd-v1': 'Recorded Coinbase L2 Capture · SOL-USD',
   };
   return labels[datasetId] ?? datasetId;
 }

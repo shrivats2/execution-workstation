@@ -1,5 +1,6 @@
 import type {
   ApiErrorPayload,
+  CustomEvaluateResponse,
   DatasetSummary,
   OrderDrilldownResponse,
   OrderSummaryItem,
@@ -71,4 +72,30 @@ export async function getTelemetryChunk(
     `/api/datasets/${encodeURIComponent(datasetId)}/telemetry?offset=${offset}&limit=${limit}`,
     signal,
   );
+}
+
+export async function evaluateCustomBundle(
+  bundle: unknown,
+  signal?: AbortSignal,
+): Promise<CustomEvaluateResponse> {
+  const res = await fetch('/api/evaluate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(bundle),
+    ...(signal ? { signal } : {}),
+  });
+  if (!res.ok) {
+    let payload: ApiErrorPayload = {};
+    try {
+      payload = (await res.json()) as ApiErrorPayload;
+    } catch {
+      // ignore non-json
+    }
+    throw new ApiClientError(
+      payload.error?.code ?? 'HTTP_ERROR',
+      payload.error?.message ?? `Evaluation failed (${res.status})`,
+      res.status,
+    );
+  }
+  return (await res.json()) as CustomEvaluateResponse;
 }

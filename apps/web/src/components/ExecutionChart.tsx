@@ -1,5 +1,19 @@
-import { useMemo, useState } from 'react';
-import type { EvaluatedFill, ExcludedLateQuote } from '@ew/domain';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  LineSeries,
+  LineStyle,
+  LineType,
+  createOptionsChart,
+  createSeriesMarkers,
+  type IChartApiBase,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
+} from 'lightweight-charts';
+import type { EvaluatedFill, ExcludedLateQuote, L2BookWalkAnalysis } from '@ew/domain';
 import type { TimelineQuotePoint, TimelineTradePoint } from '../types';
 
 interface ExecutionChartProps {
@@ -11,13 +25,33 @@ interface ExecutionChartProps {
   readonly excludedLateQuotes: readonly ExcludedLateQuote[];
   readonly arrivalMidpoint: string | null;
   readonly intervalVwap: string | null;
+  readonly l2BookWalk: L2BookWalkAnalysis;
   readonly selectedFillId: string | null;
   readonly onSelectFill: (venueFillId: string | null) => void;
 }
 
-const WIDTH = 920;
-const HEIGHT = 330;
-const PAD = { top: 34, right: 24, bottom: 38, left: 64 };
+interface CrosshairHud {
+  readonly relMs: number;
+  readonly ask?: string;
+  readonly bid?: string;
+  readonly volume?: string;
+  readonly eventLabel?: string;
+}
+
+function makeStrictAscending<T extends { time: number }>(items: T[]): T[] {
+  const sorted = items.slice().sort((a, b) => a.time - b.time);
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i]!.time <= sorted[i - 1]!.time) {
+      sorted[i] = { ...sorted[i]!, time: Number((sorted[i - 1]!.time + 0.001).toFixed(4)) };
+    }
+  }
+  return sorted;
+}
+
+function formatRelMs(ms: number): string {
+  const rounded = Math.round(ms);
+  return `${rounded >= 0 ? '+' : ''}${rounded} ms`;
+}
 
 export function ExecutionChart(props: ExecutionChartProps) {
   const {
@@ -29,158 +63,486 @@ export function ExecutionChart(props: ExecutionChartProps) {
     excludedLateQuotes,
     arrivalMidpoint,
     intervalVwap,
+    l2BookWalk,
     selectedFillId,
     onSelectFill,
   } = props;
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApiBase<number> | null>(null);
+  const anchorSeriesRef = useRef<ISeriesApi<'Line', number> | null>(null);
+  const markersApiRef = useRef<ISeriesMarkersPluginApi<number> | null>(null);
+  const onSelectFillRef = useRef(onSelectFill);
+  onSelectFillRef.current = onSelectFill;
+
   const [showHypotheticalWalk, setShowHypotheticalWalk] = useState(false);
-  const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
+  const [hud, setHud] = useState<CrosshairHud | null>(null);
 
-  const layout = useMemo(() => {
-    const allTimes: number[] = [submissionTimeMs];
-    if (lastFillTimeMs !== null) allTimes.push(lastFillTimeMs);
-    for (const q of quotes) allTimes.push(q.receiptTimeMs);
-    for (const t of trades) allTimes.push(t.receiptTimeMs);
-    for (const f of fills) allTimes.push(f.receiptTimeMs);
-
-    const rawMinT = Math.min(...allTimes);
-    const rawMaxT = Math.max(...allTimes);
-    const spanT = Math.max(20, rawMaxT - rawMinT);
-    const minT = rawMinT - Math.round(spanT * 0.06);
-    const maxT = rawMaxT + Math.round(spanT * 0.06);
-
-    const allPrices: number[] = [];
-    for (const q of quotes) {
-      allPrices.push(Number(q.bidPrice), Number(q.askPrice));
-    }
-    for (const t of trades) allPrices.push(Number(t.price));
-    for (const f of fills) allPrices.push(Number(f.price));
-    if (arrivalMidpoint !== null) allPrices.push(Number(arrivalMidpoint));
-    if (intervalVwap !== null) allPrices.push(Number(intervalVwap));
-    if (allPrices.length === 0) allPrices.push(99, 101);
-
-    const rawMinP = Math.min(...allPrices);
-    const rawMaxP = Math.max(...allPrices);
-    const spanP = Math.max(0.4, rawMaxP - rawMinP);
-    const minP = rawMinP - spanP * 0.16;
-    const maxP = rawMaxP + spanP * 0.16;
-
-    const plotW = WIDTH - PAD.left - PAD.right;
-    const plotH = HEIGHT - PAD.top - PAD.bottom;
-
-    const xOf = (t: number) => PAD.left + ((t - minT) / (maxT - minT)) * plotW;
-    const yOf = (p: number) => PAD.top + (1 - (p - minP) / (maxP - minP)) * plotH;
-
+  const chartData = useMemo(() => {
     const activeQuotes = quotes.filter(
       (q) => q.phase === 'PRE_SUBMIT' || q.phase === 'EXECUTION',
     );
-    const postTradeQuotes = quotes.filter((q) => q.phase === 'POST_TRADE');
+    const postQuotes = quotes.filter((q) => q.phase === 'POST_TRADE');
 
-    const buildStepPath = (
-      pts: readonly TimelineQuotePoint[],
-      field: 'bidPrice' | 'askPrice' | 'midpoint',
-    ) => {
-      if (pts.length === 0) return '';
-      const segments: string[] = [];
-      pts.forEach((pt, idx) => {
-        const x = xOf(pt.receiptTimeMs).toFixed(1);
-        const y = yOf(Number(pt[field])).toFixed(1);
-        if (idx === 0) {
-          segments.push(`M ${x} ${y}`);
-        } else {
-          const prevY = yOf(Number(pts[idx - 1]![field])).toFixed(1);
-          segments.push(`L ${x} ${prevY} L ${x} ${y}`);
-        }
+    const askPoints = makeStrictAscending(
+      activeQuotes.map((q) => ({
+        time: q.receiptTimeMs - submissionTimeMs,
+        value: Number(q.askPrice),
+      })),
+    );
+    const bidPoints = makeStrictAscending(
+      activeQuotes.map((q) => ({
+        time: q.receiptTimeMs - submissionTimeMs,
+        value: Number(q.bidPrice),
+      })),
+    );
+
+    const postBridge =
+      activeQuotes.length > 0 && postQuotes.length > 0
+        ? [activeQuotes[activeQuotes.length - 1]!, ...postQuotes]
+        : postQuotes;
+
+    const postMidPoints = makeStrictAscending(
+      postBridge.map((q) => ({
+        time: q.receiptTimeMs - submissionTimeMs,
+        value: Number(q.midpoint),
+      })),
+    );
+
+    const hypoPoints = makeStrictAscending(
+      quotes
+        .filter((q) => q.phase !== 'EXCLUDED_LATE')
+        .map((q) => ({
+          time: q.receiptTimeMs - submissionTimeMs,
+          value: Number(q.midpoint),
+        })),
+    );
+
+    // Anchor timeline covering every event timestamp for exact marker placement + crosshair HUD
+    const rawAnchorTimes: Array<{ time: number; value: number }> = [];
+    for (const q of quotes) {
+      rawAnchorTimes.push({
+        time: q.receiptTimeMs - submissionTimeMs,
+        value: Number(q.midpoint),
       });
-      return segments.join(' ');
-    };
-
-    // Build closed polygon path between ask (top) and bid (bottom) for spread ribbon
-    const buildSpreadRibbon = (pts: readonly TimelineQuotePoint[]) => {
-      if (pts.length < 2) return '';
-      const topPts: Array<[string, string]> = [];
-      const botPts: Array<[string, string]> = [];
-      pts.forEach((pt, idx) => {
-        const x = xOf(pt.receiptTimeMs).toFixed(1);
-        const ya = yOf(Number(pt.askPrice)).toFixed(1);
-        const yb = yOf(Number(pt.bidPrice)).toFixed(1);
-        if (idx > 0) {
-          const prevYa = yOf(Number(pts[idx - 1]!.askPrice)).toFixed(1);
-          const prevYb = yOf(Number(pts[idx - 1]!.bidPrice)).toFixed(1);
-          topPts.push([x, prevYa]);
-          botPts.push([x, prevYb]);
-        }
-        topPts.push([x, ya]);
-        botPts.push([x, yb]);
+    }
+    for (const t of trades) {
+      rawAnchorTimes.push({
+        time: t.receiptTimeMs - submissionTimeMs,
+        value: Number(t.price),
       });
-      const forward = topPts
-        .map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x} ${y}`)
-        .join(' ');
-      const backward = botPts
-        .reverse()
-        .map(([x, y]) => `L ${x} ${y}`)
-        .join(' ');
-      return `${forward} ${backward} Z`;
-    };
-
-    const yTicks: number[] = [];
-    for (let i = 0; i <= 4; i += 1) {
-      yTicks.push(minP + ((maxP - minP) * i) / 4);
+    }
+    for (const f of fills) {
+      rawAnchorTimes.push({
+        time: f.receiptTimeMs - submissionTimeMs,
+        value: Number(f.price),
+      });
+    }
+    if (rawAnchorTimes.length === 0) {
+      rawAnchorTimes.push({ time: 0, value: Number(arrivalMidpoint ?? 100) });
     }
 
-    const xTicks: number[] = [];
-    for (let i = 0; i <= 4; i += 1) {
-      xTicks.push(Math.round(minT + ((maxT - minT) * i) / 4));
+    // Deduplicate identical millisecond timestamps in anchor series (keeping first value)
+    const byTime = new Map<number, number>();
+    for (const pt of rawAnchorTimes) {
+      if (!byTime.has(pt.time)) {
+        byTime.set(pt.time, pt.value);
+      }
     }
+    const anchorPoints = Array.from(byTime.entries())
+      .map(([time, value]) => ({ time, value }))
+      .sort((a, b) => a.time - b.time);
 
-    const postCombined =
-      activeQuotes.length > 0 && postTradeQuotes.length > 0
-        ? [activeQuotes[activeQuotes.length - 1]!, ...postTradeQuotes]
-        : postTradeQuotes;
+    // Synchronized volume histogram (fills + market prints)
+    const rawVolumes: Array<{ time: number; value: number; color: string }> = [];
+    for (const tr of trades) {
+      rawVolumes.push({
+        time: tr.receiptTimeMs - submissionTimeMs,
+        value: Number(tr.quantity),
+        color:
+          tr.phase === 'EXECUTION'
+            ? 'rgba(167, 139, 250, 0.78)'
+            : 'rgba(100, 116, 139, 0.35)',
+      });
+    }
+    for (const f of fills) {
+      rawVolumes.push({
+        time: f.receiptTimeMs - submissionTimeMs,
+        value: Number(f.quantity),
+        color: f.side === 'BUY' ? '#38bdf8' : '#fb7185',
+      });
+    }
+    const volumePoints = makeStrictAscending(rawVolumes);
+
+    // Map timestamps to fill IDs for click-to-highlight
+    const fillLookup = fills.map((f) => ({
+      fill: f,
+      relMs: f.receiptTimeMs - submissionTimeMs,
+    }));
 
     return {
-      plotW,
-      plotH,
-      xOf,
-      yOf,
-      spreadRibbonPath: buildSpreadRibbon(activeQuotes),
-      activeBidPath: buildStepPath(activeQuotes, 'bidPrice'),
-      activeAskPath: buildStepPath(activeQuotes, 'askPrice'),
-      postBidPath: buildStepPath(postCombined, 'bidPrice'),
-      postAskPath: buildStepPath(postCombined, 'askPrice'),
-      hypotheticalMidPath: buildStepPath(
-        quotes.filter((q) => q.phase !== 'EXCLUDED_LATE'),
-        'midpoint',
-      ),
-      yTicks,
-      xTicks,
+      askPoints,
+      bidPoints,
+      postMidPoints,
+      hypoPoints,
+      anchorPoints,
+      volumePoints,
+      fillLookup,
     };
-  }, [submissionTimeMs, lastFillTimeMs, quotes, trades, fills, arrivalMidpoint, intervalVwap]);
+  }, [quotes, trades, fills, submissionTimeMs, arrivalMidpoint]);
 
-  const submitX = layout.xOf(submissionTimeMs);
-  const lastFillX = lastFillTimeMs !== null ? layout.xOf(lastFillTimeMs) : null;
-  const plotRight = WIDTH - PAD.right;
-  const plotBottom = HEIGHT - PAD.bottom;
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const chart = createOptionsChart(container, {
+      autoSize: true,
+      height: 390,
+      layout: {
+        background: { type: ColorType.Solid, color: '#0f1117' },
+        textColor: '#94a3b8',
+        fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+        fontSize: 11,
+        panes: {
+          separatorColor: 'rgba(255, 255, 255, 0.08)',
+          separatorHoverColor: 'rgba(56, 189, 248, 0.45)',
+          enableResize: true,
+        },
+      },
+      grid: {
+        vertLines: { color: 'rgba(255, 255, 255, 0.04)' },
+        horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: {
+          color: 'rgba(56, 189, 248, 0.5)',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: '#1e293b',
+        },
+        horzLine: {
+          color: 'rgba(148, 163, 184, 0.35)',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: '#1e293b',
+        },
+      },
+      localization: {
+        precision: 0,
+        timeFormatter: (t: number) => formatRelMs(t),
+      },
+      rightPriceScale: {
+        borderColor: 'rgba(255, 255, 255, 0.1)',
+        scaleMargins: { top: 0.12, bottom: 0.12 },
+      },
+      timeScale: {
+        borderColor: 'rgba(255, 255, 255, 0.1)',
+        rightOffset: 2,
+        barSpacing: 24,
+        minBarSpacing: 2,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: true,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+    });
+
+    chartRef.current = chart;
+
+    // Pane 0: Anchor series for markers & reference lines
+    const anchorSeries = chart.addSeries(LineSeries, {
+      color: 'rgba(0,0,0,0)',
+      lineWidth: 1,
+      lineVisible: false,
+      pointMarkersVisible: false,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    anchorSeries.setData(chartData.anchorPoints);
+    anchorSeriesRef.current = anchorSeries;
+
+    if (arrivalMidpoint !== null) {
+      anchorSeries.createPriceLine({
+        price: Number(arrivalMidpoint),
+        color: '#38bdf8',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: 'Arrival Mid',
+      });
+    }
+
+    if (intervalVwap !== null) {
+      anchorSeries.createPriceLine({
+        price: Number(intervalVwap),
+        color: '#a78bfa',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: 'Market VWAP',
+      });
+    }
+
+    if (showHypotheticalWalk && l2BookWalk.status === 'AVAILABLE' && l2BookWalk.bookWalkVwapPrice) {
+      anchorSeries.createPriceLine({
+        price: Number(l2BookWalk.bookWalkVwapPrice),
+        color: '#fbbf24',
+        lineWidth: 2,
+        lineStyle: LineStyle.LargeDashed,
+        axisLabelVisible: true,
+        title: 'L2 Book-Walk',
+      });
+    }
+
+    // Active Ask & Bid step series
+    const askSeries = chart.addSeries(LineSeries, {
+      color: '#f43f5e',
+      lineWidth: 2,
+      lineType: LineType.WithSteps,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      title: 'Ask',
+    });
+    askSeries.setData(chartData.askPoints);
+
+    const bidSeries = chart.addSeries(LineSeries, {
+      color: '#10b981',
+      lineWidth: 2,
+      lineType: LineType.WithSteps,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      title: 'Bid',
+    });
+    bidSeries.setData(chartData.bidPoints);
+
+    // Distinct Post-Trade drift series
+    if (chartData.postMidPoints.length > 0) {
+      const postSeries = chart.addSeries(LineSeries, {
+        color: '#64748b',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        lineType: LineType.WithSteps,
+        lastValueVisible: false,
+        priceLineVisible: false,
+        title: 'Post-Trade',
+      });
+      postSeries.setData(chartData.postMidPoints);
+    }
+
+    // Optional Hypothetical Midpoint Walk series
+    if (showHypotheticalWalk && chartData.hypoPoints.length > 0) {
+      const hypoSeries = chart.addSeries(LineSeries, {
+        color: '#fbbf24',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        lineType: LineType.WithSteps,
+        lastValueVisible: false,
+        priceLineVisible: false,
+        title: 'Hypo Mid',
+      });
+      hypoSeries.setData(chartData.hypoPoints);
+    }
+
+    // Markers plugin for fills, market prints, and excluded late traps
+    const markersApi = createSeriesMarkers(anchorSeries, []);
+    markersApiRef.current = markersApi;
+
+    // Pane 1: Synchronized Volume Histogram
+    const volSeries = chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: 'volume' },
+        lastValueVisible: false,
+        priceLineVisible: false,
+        title: 'Size',
+      },
+      1,
+    );
+    volSeries.setData(chartData.volumePoints);
+
+    const panes = chart.panes();
+    if (panes[0] && panes[1]) {
+      panes[0].setStretchFactor(0.72);
+      panes[1].setStretchFactor(0.28);
+    }
+
+    chart.timeScale().fitContent();
+
+    chart.subscribeCrosshairMove((param) => {
+      if (param.time === undefined) {
+        setHud(null);
+        return;
+      }
+      const relMs = Number(param.time);
+      const askData = param.seriesData.get(askSeries) as { value?: number } | undefined;
+      const bidData = param.seriesData.get(bidSeries) as { value?: number } | undefined;
+      const volData = param.seriesData.get(volSeries) as { value?: number } | undefined;
+
+      const matchingFill = chartData.fillLookup.find((f) => Math.abs(f.relMs - relMs) < 1);
+      const matchingTrap = excludedLateQuotes.find(
+        (ex) => Math.abs(ex.quote.receiptTimeMs - submissionTimeMs - relMs) < 1,
+      );
+
+      setHud({
+        relMs,
+        ...(askData?.value !== undefined ? { ask: askData.value.toFixed(2) } : {}),
+        ...(bidData?.value !== undefined ? { bid: bidData.value.toFixed(2) } : {}),
+        ...(volData?.value !== undefined ? { volume: volData.value.toFixed(4) } : {}),
+        ...(matchingFill
+          ? {
+              eventLabel: `Fill ${matchingFill.fill.venueFillId}: ${matchingFill.fill.quantity} @ $${matchingFill.fill.price}`,
+            }
+          : matchingTrap
+            ? {
+                eventLabel: `Excluded Late Trap ${matchingTrap.quote.quoteId} (arrived +${matchingTrap.receiptTimeDeltaMs}ms)`,
+              }
+            : Math.abs(relMs) < 1
+              ? { eventLabel: 'Order Submit (t=0)' }
+              : {}),
+      });
+    });
+
+    chart.subscribeClick((param) => {
+      if (param.time === undefined) return;
+      const clickedMs = Number(param.time);
+      let closest: { id: string; dist: number } | null = null;
+      for (const item of chartData.fillLookup) {
+        const d = Math.abs(item.relMs - clickedMs);
+        if (d <= 8 && (!closest || d < closest.dist)) {
+          closest = { id: item.fill.venueFillId, dist: d };
+        }
+      }
+      if (closest) {
+        onSelectFillRef.current(closest.id);
+      }
+    });
+
+    return () => {
+      markersApiRef.current = null;
+      anchorSeriesRef.current = null;
+      chartRef.current = null;
+      chart.remove();
+    };
+  }, [
+    chartData,
+    arrivalMidpoint,
+    intervalVwap,
+    l2BookWalk,
+    showHypotheticalWalk,
+    excludedLateQuotes,
+    submissionTimeMs,
+  ]);
+
+  // Update markers dynamically when selectedFillId changes without recreating the chart
+  useEffect(() => {
+    const api = markersApiRef.current;
+    if (!api) return;
+
+    const markers: SeriesMarker<number>[] = [];
+
+    for (const tr of trades) {
+      markers.push({
+        time: tr.receiptTimeMs - submissionTimeMs,
+        position: 'atPriceMiddle',
+        price: Number(tr.price),
+        shape: 'square',
+        color: tr.phase === 'EXECUTION' ? '#a78bfa' : '#64748b',
+        size: tr.phase === 'EXECUTION' ? 0.9 : 0.6,
+        id: tr.tradeId,
+      });
+    }
+
+    for (const ex of excludedLateQuotes) {
+      markers.push({
+        time: ex.quote.receiptTimeMs - submissionTimeMs,
+        position: 'atPriceTop',
+        price: Number(ex.midpoint),
+        shape: 'arrowDown',
+        color: '#f43f5e',
+        size: 1.5,
+        text: 'LATE TRAP',
+        id: ex.quote.quoteId,
+      });
+    }
+
+    for (const fill of fills) {
+      const isSelected = selectedFillId === fill.venueFillId;
+      markers.push({
+        time: fill.receiptTimeMs - submissionTimeMs,
+        position: 'atPriceMiddle',
+        price: Number(fill.price),
+        shape: 'circle',
+        color: isSelected ? '#fde047' : fill.side === 'BUY' ? '#38bdf8' : '#fb7185',
+        size: isSelected ? 2.2 : 1.5,
+        text: `${fill.quantity} @ ${fill.price}`,
+        id: fill.venueFillId,
+      });
+    }
+
+    // Also pin Submit t=0 on anchor if t=0 exists
+    const hasSubmitAnchor = chartData.anchorPoints.some((p) => p.time === 0);
+    if (hasSubmitAnchor && arrivalMidpoint !== null) {
+      markers.push({
+        time: 0,
+        position: 'atPriceBottom',
+        price: Number(arrivalMidpoint),
+        shape: 'arrowUp',
+        color: '#38bdf8',
+        size: 1.1,
+        text: 'SUBMIT',
+      });
+    }
+
+    markers.sort((a, b) => a.time - b.time);
+    api.setMarkers(markers);
+  }, [
+    selectedFillId,
+    fills,
+    trades,
+    excludedLateQuotes,
+    submissionTimeMs,
+    chartData.anchorPoints,
+    arrivalMidpoint,
+  ]);
 
   return (
     <div className="chart-panel" data-testid="execution-chart-panel">
       <div className="chart-header-row">
         <div>
-          <h3>Price Timeline & Execution Window</h3>
-          <p className="muted-hint">
-            {hoveredInfo ??
-              'Click any fill dot to inspect its prevailing bid/ask row below. Post-trade drift is shaded separately.'}
+          <h3>Interactive Price & Volume Terminal (TradingView Lightweight Charts)</h3>
+          <p className="muted-hint mono" data-testid="chart-crosshair-hud">
+            {hud
+              ? `t = ${formatRelMs(hud.relMs)}${hud.bid ? ` · Bid $${hud.bid}` : ''}${hud.ask ? ` / Ask $${hud.ask}` : ''}${hud.volume ? ` · Size ${hud.volume}` : ''}${hud.eventLabel ? ` · ${hud.eventLabel}` : ''}`
+              : 'Drag to pan · Scroll to zoom · Synchronized crosshair across price & size panes'}
           </p>
         </div>
 
-        <button
-          type="button"
-          className={`toggle-pill ${showHypotheticalWalk ? 'active' : ''}`}
-          onClick={() => setShowHypotheticalWalk((v) => !v)}
-        >
-          <span className="toggle-dot" />
-          Hypothetical Mid Walk (Non-Fill)
-        </button>
+        <div className="chart-actions">
+          <button
+            type="button"
+            className={`toggle-pill ${showHypotheticalWalk ? 'active' : ''}`}
+            onClick={() => setShowHypotheticalWalk((v) => !v)}
+          >
+            <span className="toggle-dot" />
+            Hypothetical Walk / L2
+          </button>
+          <button
+            type="button"
+            className="reset-zoom-btn"
+            onClick={() => chartRef.current?.timeScale().fitContent()}
+          >
+            Reset Zoom
+          </button>
+        </div>
       </div>
 
       <div className="chart-legend">
@@ -188,19 +550,19 @@ export function ExecutionChart(props: ExecutionChartProps) {
           <span className="swatch swatch-fill" /> Actual Fills
         </span>
         <span className="legend-item">
-          <span className="swatch swatch-bidask" /> Market Bid / Ask Spread
+          <span className="swatch swatch-bidask" /> Prevailing Bid / Ask
         </span>
         <span className="legend-item">
           <span className="swatch swatch-arrival" /> Arrival Midpoint
         </span>
         <span className="legend-item">
-          <span className="swatch swatch-vwap" /> Interval VWAP
+          <span className="swatch swatch-vwap" /> Market VWAP
         </span>
         <span className="legend-item">
-          <span className="swatch swatch-print" /> Market Prints
+          <span className="swatch swatch-print" /> Market Prints & Size
         </span>
         <span className="legend-item">
-          <span className="swatch swatch-post" /> Post-Trade (Excluded)
+          <span className="swatch swatch-post" /> Post-Trade (Dashed)
         </span>
         {excludedLateQuotes.length > 0 && (
           <span className="legend-item">
@@ -209,334 +571,43 @@ export function ExecutionChart(props: ExecutionChartProps) {
         )}
       </div>
 
-      <div className="chart-svg-wrap">
-        <svg
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          className="execution-svg"
-          role="img"
-          aria-label="Execution timeline comparing actual fills, prevailing bid/ask, benchmarks, and post-trade movements"
-        >
-          <defs>
-            <pattern
-              id="postTradeHatch"
-              width="8"
-              height="8"
-              patternTransform="rotate(45 0 0)"
-              patternUnits="userSpaceOnUse"
-            >
-              <line
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="8"
-                stroke="rgba(245, 158, 11, 0.12)"
-                strokeWidth="2"
-              />
-            </pattern>
-            <linearGradient id="execBandGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgba(56, 189, 248, 0.10)" />
-              <stop offset="100%" stopColor="rgba(56, 189, 248, 0.02)" />
-            </linearGradient>
-          </defs>
+      <div ref={containerRef} className="lw-chart-container" />
 
-          {/* Phase bands */}
-          <rect
-            x={PAD.left}
-            y={PAD.top}
-            width={Math.max(0, submitX - PAD.left)}
-            height={layout.plotH}
-            fill="rgba(255, 255, 255, 0.015)"
-          />
-          {lastFillX !== null ? (
-            <>
-              <rect
-                x={submitX}
-                y={PAD.top}
-                width={Math.max(0, lastFillX - submitX)}
-                height={layout.plotH}
-                fill="url(#execBandGrad)"
-              />
-              <rect
-                x={lastFillX}
-                y={PAD.top}
-                width={Math.max(0, plotRight - lastFillX)}
-                height={layout.plotH}
-                fill="url(#postTradeHatch)"
-              />
-              <text
-                x={plotRight - 10}
-                y={PAD.top - 10}
-                textAnchor="end"
-                className="chart-phase-label chart-phase-post"
-              >
-                POST-TRADE (EXCLUDED)
-              </text>
-            </>
-          ) : (
-            <rect
-              x={submitX}
-              y={PAD.top}
-              width={Math.max(0, plotRight - submitX)}
-              height={layout.plotH}
-              fill="url(#postTradeHatch)"
-            />
-          )}
-
-          {/* Gridlines */}
-          {layout.yTicks.map((val, idx) => {
-            const y = layout.yOf(val);
+      {fills.length > 0 && (
+        <div className="fill-pins-strip">
+          <span className="fill-pins-label">Plotted Fills (click to inspect):</span>
+          {fills.map((f) => {
+            const isSelected = selectedFillId === f.venueFillId;
             return (
-              <g key={`y-${idx}`}>
-                <line
-                  x1={PAD.left}
-                  x2={plotRight}
-                  y1={y}
-                  y2={y}
-                  stroke="rgba(255, 255, 255, 0.06)"
-                />
-                <text x={PAD.left - 10} y={y + 4} textAnchor="end" className="chart-axis-text">
-                  {val.toFixed(2)}
-                </text>
-              </g>
-            );
-          })}
-
-          {layout.xTicks.map((t, idx) => {
-            const x = layout.xOf(t);
-            const delta = t - submissionTimeMs;
-            const label = delta >= 0 ? `+${delta}ms` : `${delta}ms`;
-            return (
-              <g key={`x-${idx}`}>
-                <line
-                  x1={x}
-                  x2={x}
-                  y1={PAD.top}
-                  y2={plotBottom}
-                  stroke="rgba(255, 255, 255, 0.04)"
-                />
-                <text x={x} y={plotBottom + 20} textAnchor="middle" className="chart-axis-text">
-                  {label}
-                </text>
-              </g>
-            );
-          })}
-
-          {/* Submit marker */}
-          <line
-            x1={submitX}
-            x2={submitX}
-            y1={PAD.top}
-            y2={plotBottom}
-            stroke="#38bdf8"
-            strokeWidth="1.5"
-            strokeDasharray="4 3"
-          />
-          <text
-            x={Math.max(PAD.left + 44, Math.min(plotRight - 180, submitX))}
-            y={PAD.top - 10}
-            textAnchor="middle"
-            className="chart-phase-label chart-phase-submit"
-          >
-            SUBMIT (t=0)
-          </text>
-
-          {/* Last fill boundary */}
-          {lastFillX !== null && (
-            <line
-              x1={lastFillX}
-              x2={lastFillX}
-              y1={PAD.top}
-              y2={plotBottom}
-              stroke="rgba(245, 158, 11, 0.7)"
-              strokeWidth="1.2"
-              strokeDasharray="3 3"
-            />
-          )}
-
-          {/* Spread ribbon */}
-          {layout.spreadRibbonPath && (
-            <path d={layout.spreadRibbonPath} fill="rgba(16, 185, 129, 0.09)" stroke="none" />
-          )}
-
-          {/* Active Bid / Ask */}
-          {layout.activeBidPath && (
-            <path
-              d={layout.activeBidPath}
-              fill="none"
-              stroke="#10b981"
-              strokeWidth="1.8"
-              opacity="0.9"
-            />
-          )}
-          {layout.activeAskPath && (
-            <path
-              d={layout.activeAskPath}
-              fill="none"
-              stroke="#f43f5e"
-              strokeWidth="1.8"
-              opacity="0.9"
-            />
-          )}
-
-          {/* Post-trade Bid / Ask */}
-          {layout.postBidPath && (
-            <path
-              d={layout.postBidPath}
-              fill="none"
-              stroke="#64748b"
-              strokeWidth="1.4"
-              strokeDasharray="5 4"
-            />
-          )}
-          {layout.postAskPath && (
-            <path
-              d={layout.postAskPath}
-              fill="none"
-              stroke="#64748b"
-              strokeWidth="1.4"
-              strokeDasharray="5 4"
-            />
-          )}
-
-          {/* Optional Hypothetical Mid Walk */}
-          {showHypotheticalWalk && layout.hypotheticalMidPath && (
-            <path
-              d={layout.hypotheticalMidPath}
-              fill="none"
-              stroke="#fbbf24"
-              strokeWidth="1.5"
-              strokeDasharray="2 3"
-            />
-          )}
-
-          {/* Arrival Midpoint */}
-          {arrivalMidpoint !== null && (
-            <line
-              x1={PAD.left}
-              x2={plotRight}
-              y1={layout.yOf(Number(arrivalMidpoint))}
-              y2={layout.yOf(Number(arrivalMidpoint))}
-              stroke="#38bdf8"
-              strokeWidth="1.6"
-              strokeDasharray="6 4"
-            />
-          )}
-
-          {/* Interval VWAP */}
-          {intervalVwap !== null && lastFillX !== null && (
-            <line
-              x1={submitX}
-              x2={lastFillX}
-              y1={layout.yOf(Number(intervalVwap))}
-              y2={layout.yOf(Number(intervalVwap))}
-              stroke="#a78bfa"
-              strokeWidth="2.2"
-              strokeDasharray="2 3"
-            />
-          )}
-
-          {/* Market Prints */}
-          {trades.map((tr) => {
-            const cx = layout.xOf(tr.receiptTimeMs);
-            const cy = layout.yOf(Number(tr.price));
-            const isExec = tr.phase === 'EXECUTION';
-            return (
-              <circle
-                key={tr.tradeId}
-                cx={cx}
-                cy={cy}
-                r={isExec ? 4.8 : 3.5}
-                fill={isExec ? 'rgba(167, 139, 250, 0.2)' : 'transparent'}
-                stroke={isExec ? '#a78bfa' : '#64748b'}
-                strokeWidth={isExec ? 2 : 1.3}
-                onMouseEnter={() =>
-                  setHoveredInfo(
-                    `Market Print ${tr.tradeId}: ${tr.quantity} @ $${tr.price} (${tr.phase})`,
-                  )
-                }
-                onMouseLeave={() => setHoveredInfo(null)}
-              />
-            );
-          })}
-
-          {/* Excluded Late Trap Quotes */}
-          {excludedLateQuotes.map((ex) => {
-            const cx = layout.xOf(ex.quote.receiptTimeMs);
-            const cy = layout.yOf(Number(ex.midpoint));
-            return (
-              <g
-                key={ex.quote.quoteId}
-                transform={`translate(${cx}, ${cy})`}
-                onMouseEnter={() =>
-                  setHoveredInfo(
-                    `EXCLUDED LATE TRAP ${ex.quote.quoteId}: event=${ex.eventTimeDeltaMs}ms, arrived=+${ex.receiptTimeDeltaMs}ms, mid=$${ex.midpoint}`,
-                  )
-                }
-                onMouseLeave={() => setHoveredInfo(null)}
-              >
-                <polygon
-                  points="0,-8 8,0 0,8 -8,0"
-                  fill="rgba(244, 63, 94, 0.25)"
-                  stroke="#f43f5e"
-                  strokeWidth="2"
-                />
-              </g>
-            );
-          })}
-
-          {/* Actual Fills */}
-          {fills.map((fill) => {
-            const cx = layout.xOf(fill.receiptTimeMs);
-            const cy = layout.yOf(Number(fill.price));
-            const isSelected = selectedFillId === fill.venueFillId;
-            return (
-              <g
-                key={fill.venueFillId}
-                className="chart-fill-marker"
-                data-testid={`chart-fill-${fill.venueFillId}`}
-                onClick={() => onSelectFill(isSelected ? null : fill.venueFillId)}
-                onMouseEnter={() =>
-                  setHoveredInfo(
-                    `Fill ${fill.venueFillId}: ${fill.side} ${fill.quantity} @ $${fill.price} (fee ${fill.feeAmount} ${fill.feeCurrency})`,
-                  )
-                }
-                onMouseLeave={() => setHoveredInfo(null)}
-              >
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={isSelected ? 14 : 10}
-                  fill={
-                    fill.side === 'BUY'
-                      ? 'rgba(56, 189, 248, 0.18)'
-                      : 'rgba(244, 63, 94, 0.18)'
+              <button
+                key={f.venueFillId}
+                type="button"
+                data-testid={`chart-fill-${f.venueFillId}`}
+                className={`fill-pin-btn mono ${isSelected ? 'active' : ''}`}
+                onClick={() => {
+                  const next = isSelected ? null : f.venueFillId;
+                  onSelectFill(next);
+                  if (next && anchorSeriesRef.current && chartRef.current) {
+                    chartRef.current.setCrosshairPosition(
+                      Number(f.price),
+                      f.receiptTimeMs - submissionTimeMs,
+                      anchorSeriesRef.current,
+                    );
                   }
-                  stroke={isSelected ? '#38bdf8' : 'none'}
-                  strokeWidth="2"
-                />
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={6.5}
-                  fill={fill.side === 'BUY' ? '#38bdf8' : '#fb7185'}
-                  stroke="#090a0f"
-                  strokeWidth="2"
-                />
-              </g>
+                }}
+              >
+                {f.venueFillId}: {f.quantity} @ ${f.price} (+
+                {f.receiptTimeMs - submissionTimeMs}ms)
+              </button>
             );
           })}
-
-          <rect
-            x={PAD.left}
-            y={PAD.top}
-            width={layout.plotW}
-            height={layout.plotH}
-            fill="none"
-            stroke="rgba(255, 255, 255, 0.12)"
-            rx="4"
-          />
-        </svg>
-      </div>
+          {lastFillTimeMs !== null && (
+            <span className="muted-hint mono">
+              Exec window: 0 → +{lastFillTimeMs - submissionTimeMs}ms
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

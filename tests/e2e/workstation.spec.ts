@@ -64,9 +64,34 @@ test('keyboard-opens Golden Buy, verifies 100.60 / 65 bps / 101.50, cross-links 
   await page.getByTestId('benchmark-tab-arrival').click();
   await expect(page.getByTestId('kpi-price-cost')).toContainText('+60.00 bps');
 
+  // Verify TradingView Lightweight Charts canvas rendered non-zero dimensions
+  const chartBox = await page
+    .getByTestId('execution-chart-panel')
+    .locator('canvas')
+    .first()
+    .boundingBox();
+  expect(chartBox?.width ?? 0).toBeGreaterThan(200);
+  expect(chartBox?.height ?? 0).toBeGreaterThan(100);
+
   // Click plotted fill marker and verify linked row highlights in the plain table
   await page.getByTestId('chart-fill-FILL-GB-2').click();
   await expect(page.getByTestId('fill-row-FILL-GB-2')).toHaveClass(/selected-row/);
+});
+
+test('inspects recorded Coinbase L2 book-walk and evaluates custom uploaded log', async ({
+  page,
+}) => {
+  await page.goto(baseUrl);
+  await page.getByTestId('dataset-select').selectOption('recorded-coinbase-sol-usd-v1');
+  await expect(page.getByTestId('order-item-ORD-CB-SWEEP-25')).toBeVisible();
+  await page.getByTestId('tab-l2-depth').click();
+  await expect(page.getByTestId('l2-bookwalk-panel')).toContainText('L2 LEVEL(S) WALKED');
+
+  // Open Custom Log Modal and evaluate sample JSON via POST /api/evaluate
+  await page.getByTestId('open-upload-modal-btn').click();
+  await page.getByTestId('evaluate-custom-log-btn').click();
+  await expect(page.getByTestId('drilldown-order-id')).toHaveText('ORD-CUSTOM-01');
+  await expect(page.getByTestId('kpi-all-in-cost')).toContainText('+65.00 bps');
 });
 
 test('exposes identical missing reasons in UI and real API for damaged samples', async ({
