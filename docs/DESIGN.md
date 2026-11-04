@@ -36,7 +36,17 @@
   - **Unsupported fee currency:** If `feeCurrency !== instrument.quoteCurrency` and no FX conversion schedule is declared, `priceCostBps` is still computed and displayed, while `feeCostBps` and `allInCostBps` are marked `Unavailable` with `UNSUPPORTED_FEE_CURRENCY`.
 - **Alternative considered:** Rejecting the entire dataset on any single order anomaly or guessing an implicit 1:1 USD stablecoin parity for unknown fee assets. Rejected so clean orders remain inspectable alongside explicitly flagged degraded orders.
 
-## 6. Storage & Replay Boundary (DuckDB + Parquet)
+## 6. Storage, SQL Pushdown, and Replay Boundary (DuckDB + Parquet)
 
-- **Chosen behavior:** Raw versioned JSONL fixtures + `manifest.json` are verified against canonical SHA-256 digests (`FILE:<name>` LF-normalized), validated row-by-row via `@ew/domain`, materialized via DuckDB `COPY ... TO ... (FORMAT PARQUET, COMPRESSION ZSTD)` into `data/parquet/<datasetId>/`, and queried directly with `read_parquet(...)`. Schema migrations and ingestion runs are persisted in DuckDB (`workstation.duckdb`) so restarts preserve state and repeated ingests remain idempotent.
-- **Alternative considered:** Loading JSON directly into memory on API startup. Rejected because Parquet + DuckDB migrations exercise real columnar persistence, restart fidelity, and bounded chunked telemetry reads (`LIMIT/OFFSET` over Parquet) without unbounded in-memory duplication.
+- **Chosen behavior:** Raw versioned JSONL fixtures + `manifest.json` are verified against canonical SHA-256 digests (`FILE:<name>` LF-normalized), validated row-by-row via `@ew/domain`, materialized via DuckDB `COPY ... TO ... (FORMAT PARQUET, COMPRESSION ZSTD)` into `data/parquet/<datasetId>/` (including `l2_snapshots.parquet`), and queried via **SQL predicate pushdown** (`WHERE venue = $1 AND instrument = $2`, `ROW_NUMBER() OVER (PARTITION BY c.cutoff_ms ORDER BY receipt_time_ms DESC, ingestion_seq DESC) WHERE rn <= 10`, closed-interval `receipt_time_ms BETWEEN submissionTimeMs AND lastFillTimeMs`, and `LIMIT 1500` chart window bounds). Schema migrations (`001_init.sql`..`003_l2_snapshots.sql`) persist in DuckDB (`workstation.duckdb`) so restarts preserve state and memory stays `O(order fills + window)` even on 100k+ row Parquet sessions.
+- **Alternative considered:** Loading `SELECT * FROM read_parquet(...)` into Node memory and filtering in JavaScript. Replaced after identifying `O(N)` memory risk on full-day high-frequency Parquet captures.
+
+## 7. Level-2 Depth Book-Walk & Non-Fill Rules
+
+- **Chosen behavior:** When Level-2 order-book snapshots (`l2Snapshots`) exist on or before `submissionTimeMs`, `@ew/domain` walks resting levels (`asks` ascending for `BUY`, `bids` descending for `SELL`) using `ExactRational` to report counterfactual `bookWalkVwapPrice`, `bookWalkImpactVsArrivalBps`, `actualVsBookWalkBps`, `levelsConsumed`, and `depthExhausted`.
+- **Non-claims:** The L2 walk is strictly a counterfactual sweep of visible resting depth at submission; it does not simulate passive queue priority, hidden/iceberg liquidity, or post-submission order book replenishment.
+
+## 8. Interactive Charting & Custom Log Evaluation
+
+- **Chosen behavior:** Uses TradingView `lightweight-charts` v5 (`createOptionsChart`) with two synchronized panes (Pane 0: Ask/Bid stepped quotes, post-trade dashed midpoint, reference price lines, fill/print/trap markers; Pane 1: execution & market print volume histogram), mousewheel zoom, drag-to-pan, and synchronized crosshair HUD.
+- **Stateless custom upload (`POST /api/evaluate`):** Browser-uploaded `.json` or `.csv` logs are sent to Fastify, validated strictly via `validateDatasetAtBoundary`, and scored via `evaluateOrderExecution` so zero authoritative calculation logic is ever duplicated in React.

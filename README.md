@@ -44,26 +44,28 @@ pnpm ingest -- --fresh
 
 ## Architecture & Module Boundaries
 
-- **`packages/domain` (`@ew/domain`)** — Pure TypeScript trade-cost engine with zero runtime dependencies, zero I/O, and zero wall-clock calls. Parses exact decimal inputs into `ExactRational` (`BigInt` numerator/denominator) to eliminate binary float drift and rounds once at formatting boundaries.
-- **`apps/api` (`@ew/api`)** — DuckDB + Parquet persistence and Fastify HTTP server. Validates incoming records at the boundary, exports normalized Parquet tables (`orders.parquet`, `fills.parquet`, `quotes.parquet`, `market_trades.parquet`), queries via `read_parquet(...)`, and delegates all arithmetic to `@ew/domain`.
-- **`apps/web` (`@ew/web`)** — React + TypeScript workstation UI featuring keyboard-navigable parent orders (`↑`/`↓` + `Enter`), benchmark switching (`Arrival Midpoint` vs `Interval Market VWAP`), interactive SVG timeline keeping actual fills, hypothetical mid-walk reference, and post-trade movements visibly distinct, linked fill-by-fill audit table, and live rAF burst profiler.
+- **`packages/domain` (`@ew/domain`)** — Pure TypeScript trade-cost engine with zero runtime dependencies, zero I/O, and zero wall-clock calls. Parses exact decimal inputs into `ExactRational` (`BigInt` numerator/denominator) to eliminate binary float drift, computes Arrival Midpoint, Interval Market VWAP, and counterfactual Level-2 Depth Book-Walks (`evaluateL2BookWalk`), and rounds once at formatting boundaries.
+- **`apps/api` (`@ew/api`)** — DuckDB + Parquet persistence and Fastify HTTP server. Validates incoming records at the boundary, exports normalized Parquet tables (`orders.parquet`, `fills.parquet`, `quotes.parquet`, `market_trades.parquet`, `l2_snapshots.parquet`), uses SQL predicate pushdown (`ROW_NUMBER()` per cutoff timestamp and bounded closed-interval scans) over `read_parquet(...)`, exposes `POST /api/evaluate` for stateless custom logs, and delegates all arithmetic to `@ew/domain`.
+- **`apps/web` (`@ew/web`)** — React + TypeScript workstation UI featuring keyboard-navigable parent orders (`↑`/`↓` + `Enter`), benchmark switching (`Arrival Midpoint` vs `Interval Market VWAP`), TradingView `lightweight-charts` v5 multi-pane synchronized price & volume chart (drag-pan, wheel-zoom, crosshair HUD, distinct post-trade/fill/trap layers), Level-2 depth book-walk table, browser drag-and-drop custom log upload modal, and live rAF burst profiler.
 
 Further documentation:
-- [`docs/DESIGN.md`](docs/DESIGN.md) — Precision, causality, interval VWAP, missing/conflict policy, and alternative designs considered.
+- [`docs/DESIGN.md`](docs/DESIGN.md) — Precision, causality, DuckDB SQL pushdown, L2 book-walk, missing/conflict policy, and alternatives considered.
 - [`docs/INCIDENT_REPORT.md`](docs/INCIDENT_REPORT.md) — Reproducible trace of late-arriving out-of-order quote trap, stale boundary failure, and conflicting fill ID.
 - [`docs/BENCHMARK.md`](docs/BENCHMARK.md) — Measured API and browser frame-time distributions for `busy-burst-5k`.
+- [`docs/COMPANION_CONTRACT.md`](docs/COMPANION_CONTRACT.md) — Ingestion & reconciliation schema contract for companion Rust (Project B) and Go (Project C) services.
 
 ---
 
 ## Bundled Fixtures & SHA-256 Digests
 
-All fixtures represent simulated `SOL-USDC` activity on `SIM_APEX_SPOT` (`multiplier = 1`, `CLOCK = LOCAL_RECEIPT_UTC_MS`, `PRECISION = MILLISECOND`, `maxQuoteAgeMs = 5000`) and can be regenerated deterministically via `node scripts/generate-fixtures.mjs`.
+Datasets include hand-audited golden math, degraded boundary tests, a PRNG 5k burst, and a **real public Coinbase Exchange `SOL-USD` L2 capture** (`scripts/record-public-capture.mjs` can re-record fresh public data anytime; all tests and demos run 100% offline against the verified snapshots).
 
-| Dataset ID | Provenance | Counts (Ord / Fill / Quote / Trade) | Canonical SHA-256 Digest |
+| Dataset ID | Provenance | Counts (Ord / Fill / Quote / Trade / L2) | Canonical SHA-256 Digest |
 | --- | --- | --- | --- |
-| `golden-sol-usdc-v1` | `HAND_AUDITED_FIXTURE` | `4 / 8 / 18 / 9` | `97ae9203303794f739ef2610af539dc454e232b1f5d5a044c2237cbe636d6adc` |
-| `degraded-cases-v1` | `SYNTHETIC_FIXTURE` | `7 / 7 / 2 / 2` | `db48c82e9753d4d34059a35c955cd81ac3c9e92522027c849703870ce885248e` |
-| `busy-burst-5k` | `SIMULATED_BURST` | `1 / 10 / 4000 / 1000` | `64dadac4d2cfb6ab08dd1d28be5de0af8af68037919c6255a2fe432fac8fb79f` |
+| `golden-sol-usdc-v1` | `HAND_AUDITED_FIXTURE` | `4 / 8 / 18 / 9 / 0` | `97ae9203303794f739ef2610af539dc454e232b1f5d5a044c2237cbe636d6adc` |
+| `degraded-cases-v1` | `SYNTHETIC_FIXTURE` | `7 / 7 / 2 / 2 / 0` | `db48c82e9753d4d34059a35c955cd81ac3c9e92522027c849703870ce885248e` |
+| `busy-burst-5k` | `SIMULATED_BURST` | `1 / 10 / 4000 / 1000 / 0` | `64dadac4d2cfb6ab08dd1d28be5de0af8af68037919c6255a2fe432fac8fb79f` |
+| `recorded-coinbase-sol-usd-v1` | `RECORDED_CAPTURE` | `2 / 4 / 16 / 48 / 16` | `5858a189a70bc1c5c9a3069b3d40521672184f2e7119c0d79f733059c0cac830` |
 
 ---
 
