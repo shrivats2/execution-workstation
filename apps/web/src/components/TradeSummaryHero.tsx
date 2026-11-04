@@ -232,19 +232,39 @@ export function TradeSummaryHero({
           </div>
           <div className="price-ruler-track">
             <div className="price-ruler-line" />
-            {markers.map((m, idx) => (
-              <div
-                key={`${m.label}-${idx}`}
-                className={`price-pin ${m.colorClass}`}
-                style={{ left: `${pctOf(m.price)}%` }}
-              >
-                <span className="pin-dot" />
-                <div className={`pin-label ${idx % 2 === 1 ? 'pin-label-top' : 'pin-label-bot'}`}>
-                  <span className="pin-name">{m.label}</span>
-                  <strong className="mono">${m.price.toFixed(2)}</strong>
+            {markers.map((m, idx) => {
+              const pct = pctOf(m.price);
+              const crowdedBottom =
+                idx === 0 &&
+                markers[2] !== undefined &&
+                Math.abs(pctOf(markers[2].price) - pct) < 26;
+              const crowdedBottomRight =
+                idx === 2 &&
+                markers[0] !== undefined &&
+                Math.abs(pct - pctOf(markers[0].price)) < 26;
+              const alignStyle = crowdedBottom
+                ? { transform: 'translateX(-88%)' }
+                : crowdedBottomRight
+                  ? { transform: 'translateX(-12%)' }
+                  : undefined;
+
+              return (
+                <div
+                  key={`${m.label}-${idx}`}
+                  className={`price-pin ${m.colorClass}`}
+                  style={{ left: `${pct}%` }}
+                >
+                  <span className="pin-dot" />
+                  <div
+                    className={`pin-label ${idx % 2 === 1 ? 'pin-label-top' : 'pin-label-bot'}`}
+                    style={alignStyle}
+                  >
+                    <span className="pin-name">{m.label}</span>
+                    <strong className="mono">${m.price.toFixed(2)}</strong>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

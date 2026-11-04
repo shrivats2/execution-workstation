@@ -153,26 +153,32 @@ export function ExecutionChart(props: ExecutionChartProps) {
       .map(([time, value]) => ({ time, value }))
       .sort((a, b) => a.time - b.time);
 
-    // Synchronized volume histogram (fills + market prints)
-    const rawVolumes: Array<{ time: number; value: number; color: string }> = [];
+    // Synchronized volume histogram aggregated per millisecond bucket (prevents duplicate ticks)
+    const volByMs = new Map<number, { time: number; value: number; color: string }>();
     for (const tr of trades) {
-      rawVolumes.push({
-        time: tr.receiptTimeMs - submissionTimeMs,
-        value: Number(tr.quantity),
-        color:
-          tr.phase === 'EXECUTION'
-            ? 'rgba(167, 139, 250, 0.78)'
-            : 'rgba(100, 116, 139, 0.35)',
+      const t = tr.receiptTimeMs - submissionTimeMs;
+      const prev = volByMs.get(t);
+      const qty = Number(tr.quantity);
+      const color =
+        tr.phase === 'EXECUTION'
+          ? 'rgba(167, 139, 250, 0.78)'
+          : 'rgba(100, 116, 139, 0.35)';
+      volByMs.set(t, {
+        time: t,
+        value: (prev?.value ?? 0) + qty,
+        color: prev?.color.startsWith('#') ? prev.color : color,
       });
     }
     for (const f of fills) {
-      rawVolumes.push({
-        time: f.receiptTimeMs - submissionTimeMs,
-        value: Number(f.quantity),
+      const t = f.receiptTimeMs - submissionTimeMs;
+      const prev = volByMs.get(t);
+      volByMs.set(t, {
+        time: t,
+        value: (prev?.value ?? 0) + Number(f.quantity),
         color: f.side === 'BUY' ? '#38bdf8' : '#fb7185',
       });
     }
-    const volumePoints = makeStrictAscending(rawVolumes);
+    const volumePoints = Array.from(volByMs.values()).sort((a, b) => a.time - b.time);
 
     // Map timestamps to fill IDs for click-to-highlight
     const fillLookup = fills.map((f) => ({
@@ -238,9 +244,10 @@ export function ExecutionChart(props: ExecutionChartProps) {
       },
       timeScale: {
         borderColor: 'rgba(255, 255, 255, 0.1)',
-        rightOffset: 2,
-        barSpacing: 24,
+        rightOffset: 3,
+        barSpacing: 26,
         minBarSpacing: 2,
+        fixLeftEdge: false,
       },
       handleScale: {
         mouseWheel: true,
