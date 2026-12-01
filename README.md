@@ -78,6 +78,6 @@ Datasets include hand-audited golden math, degraded boundary tests, a PRNG 5k bu
 
 ## Known Limitations
 
-- Single spot instrument (`SOL-USDC`) and single simulated venue (`SIM_APEX_SPOT`) per dataset; no cross-venue FX rate schedule is bundled (non-quote fee currencies intentionally fail closed for all-in cost).
-- Top-of-book L1 quotes only; the optional hypothetical midpoint walk overlay is non-fill reference only and does not model L2 order-book queue priority or passive fill simulation.
-- Fixture files are hand-authored / PRNG-generated simulations rather than live exchange captures.
+- Each bundled dataset covers one spot instrument on one venue. All-in cost is unavailable when a fee is charged in a currency other than the quote currency.
+- The [Coinbase SOL-USD session](fixtures/recorded-coinbase-sol-usd-v1/manifest.json) pairs recorded public trades and Level-2 snapshots with synthetic parent orders and fills. The other datasets use hand-authored or generated market data.
+- The Level-2 book-walk estimates the price of taking displayed liquidity from the latest eligible snapshot. Queue position, hidden liquidity and price changes between snapshots are outside the model.
